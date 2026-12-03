@@ -673,6 +673,17 @@ void Output::addSurface(SurfaceWrapper *surface)
                 // Reposition should ignore positionAutomatic
                 arrangePopupSurface(surface);
             });
+            if (auto *xdgPopup = qobject_cast<WXdgPopupSurface *>(surface->shellSurface())) {
+                connect(xdgPopup, &WXdgPopupSurface::reposition, this, [surface, this] {
+                    unconstrainPopupSurface(surface);
+                });
+                if (auto *wSurface = xdgPopup->surface()) {
+                    connect(wSurface, &WSurface::commit, this, [surface, xdgPopup, this] {
+                        if (xdgPopup->isInitialCommit())
+                            unconstrainPopupSurface(surface);
+                    });
+                }
+            }
         } else if (surface->type() == SurfaceWrapper::Type::InputPopup) {
             auto inputPopupSurfaceItem = qobject_cast<WInputPopupSurfaceItem *>(surface->surfaceItem());
             connect(inputPopupSurfaceItem, &WInputPopupSurfaceItem::referenceRectChanged, this, [surface, this] {
@@ -694,9 +705,13 @@ void Output::removeSurface(SurfaceWrapper *surface)
         desktop->outputs()->outputState(this)->removeSurface(surface);
     surface->disconnect(this);
 
+    if (auto *shell = surface->shellSurface()) {
+        shell->disconnect(this);
+        if (auto *wSurface = shell->surface())
+            wSurface->disconnect(this);
+    }
+
     if (surface->type() == SurfaceWrapper::Type::Layer) {
-        if (auto *shell = surface->shellSurface())
-            shell->disconnect(this);
         arrangeLayerSurfaces();
     }
 }
@@ -944,6 +959,28 @@ QPointF Output::calculateBasePosition(SurfaceWrapper *surface, const QPointF &dP
                    parent->y() + parentContentPos.y() + ownContentOffset.y());
 }
 
+void Output::unconstrainPopupSurface(SurfaceWrapper *surface)
+{
+    auto *xdgPopup = qobject_cast<WXdgPopupSurface *>(surface->shellSurface());
+    if (!xdgPopup || !xdgPopup->isInitialized())
+        return;
+
+    // Find the root surface (Layer or XdgToplevel) of this popup tree.
+    SurfaceWrapper *root = surface->parentSurface();
+    while (root && root->type() == SurfaceWrapper::Type::XdgPopup)
+        root = root->parentSurface();
+    if (!root)
+        return;
+
+    const Output *output = (root->type() == SurfaceWrapper::Type::Layer && root->ownsOutput())
+        ? root->ownsOutput()
+        : this;
+    // Convert the output rect into coordinates relative to the root surface.
+    const QPointF rootOrigin = root->position() + root->mapFromSurface(QPointF(0, 0));
+    const QRectF localOutput = output->geometry().translated(-rootOrigin);
+    xdgPopup->unconstrainFromBox(localOutput.toRect());
+}
+
 void Output::adjustToOutputBounds(QPointF &pos, const QRectF &normalGeo, const QRectF &outputRect) const
 {
     if (pos.x() + normalGeo.width() > outputRect.right() - POPUP_EDGE_MARGIN) {
@@ -974,12 +1011,13 @@ void Output::handleLayerShellPopup(SurfaceWrapper *surface, const QRectF &normal
         return;
 
     QPointF pos = calculateBasePosition(surface, dPos.value());
-    if (pos.isNull()) {
+    if (pos.isNull())
         return;
-    }
 
-    QRectF outputRect(parentOutput->position(), parentOutput->size());
-    adjustToOutputBounds(pos, normalGeo, outputRect);
+    if (surface->type() != SurfaceWrapper::Type::XdgPopup) {
+        QRectF outputRect(parentOutput->position(), parentOutput->size());
+        adjustToOutputBounds(pos, normalGeo, outputRect);
+    }
     surface->moveNormalGeometryInOutput(pos);
 }
 
@@ -994,21 +1032,20 @@ void Output::handleRegularPopup(SurfaceWrapper *surface, const QRectF &normalGeo
         return;
 
     QPointF pos = calculateBasePosition(surface, dPos.value());
-    if (pos.isNull()) {
+    if (pos.isNull())
         return;
-    }
 
-    QRectF outputRect(targetOutput->position(), targetOutput->size());
+    if (surface->type() != SurfaceWrapper::Type::XdgPopup) {
+        QRectF outputRect(targetOutput->position(), targetOutput->size());
+        if (pos.x() < outputRect.left()) {
+            pos.setX(outputRect.left());
+        }
+        if (pos.x() + normalGeo.width() > outputRect.right()) {
+            pos.setX(outputRect.right() - normalGeo.width());
+        }
 
-    // TODO: Use xdg_positioner::constraint_adjustment to properly respect client's positioning constraints
-    if (pos.x() < outputRect.left()) {
-        pos.setX(outputRect.left());
+        adjustToOutputBounds(pos, normalGeo, outputRect);
     }
-    if (pos.x() + normalGeo.width() > outputRect.right()) {
-        pos.setX(outputRect.right() - normalGeo.width());
-    }
-
-    adjustToOutputBounds(pos, normalGeo, outputRect);
 
     QRectF newGeo = normalGeo;
     newGeo.moveTopLeft(pos);

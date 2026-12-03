@@ -213,6 +213,7 @@ private:
     void setViewportRotation(WOutput::Transform transform);
 
     QPointF calculateBasePosition(SurfaceWrapper *surface, const QPointF &dPos) const;
+    void unconstrainPopupSurface(SurfaceWrapper *surface);
     void handleLayerShellPopup(SurfaceWrapper *surface, const QRectF &normalGeo);
     void handleRegularPopup(SurfaceWrapper *surface, const QRectF &normalGeo, WOutputItem *targetOutput);
     void clearPopupCache(SurfaceWrapper *surface);

@@ -167,6 +167,12 @@ bool WXdgPopupSurface::isInitialized() const
     return d->handle()->base->initialized;
 }
 
+bool WXdgPopupSurface::isInitialCommit() const
+{
+    W_DC(WXdgPopupSurface);
+    return d->handle()->base->initial_commit;
+}
+
 WSurface *WXdgPopupSurface::parentSurface() const
 {
     W_DC(WXdgPopupSurface);
@@ -195,6 +201,48 @@ QPointF WXdgPopupSurface::getPopupPosition() const
     }
     return {static_cast<qreal>(wpopup->current.geometry.x),
             static_cast<qreal>(wpopup->current.geometry.y)};
+}
+
+void WXdgPopupSurface::unconstrainFromBox(const QRect &box)
+{
+    W_D(WXdgPopupSurface);
+    auto *wpopup = d->handle();
+    if (!wpopup || !wpopup->base->initialized || !wpopup->parent)
+        return;
+
+    const wlr_box before = wpopup->scheduled.geometry;
+    const wlr_box wlrBox {
+        .x = box.x(),
+        .y = box.y(),
+        .width = box.width(),
+        .height = box.height(),
+    };
+    wlr_xdg_popup_unconstrain_from_box(wpopup, &wlrBox);
+
+    // Fallback for clients (e.g. Qt QMenu) that position submenus using a point
+    // anchor_rect with SLIDE_X instead of FLIP_X: if a submenu requested beside
+    // its parent popup overflows the output and slides back onto the parent,
+    // flip it to the opposite side when space permits.
+    if (auto *parentXdg = wlr_xdg_surface_try_from_wlr_surface(wpopup->parent);
+        parentXdg && parentXdg->role == WLR_XDG_SURFACE_ROLE_POPUP && parentXdg->popup) {
+        int toplevelSx = 0;
+        int toplevelSy = 0;
+        wlr_xdg_popup_get_toplevel_coords(wpopup, 0, 0, &toplevelSx, &toplevelSy);
+        const int constraintLeft = box.x() - toplevelSx;
+        const int constraintRight = constraintLeft + box.width();
+        const int parentW = parentXdg->popup->current.geometry.width;
+        const wlr_box &after = wpopup->scheduled.geometry;
+        const bool overlapsParent = after.x < parentW && after.x + after.width > 0;
+        if (overlapsParent && parentW > 0) {
+            if (before.x > 0 && before.x + before.width > constraintRight
+                && -after.width >= constraintLeft) {
+                wpopup->scheduled.geometry.x = -after.width;
+            } else if (before.x + before.width <= 0 && before.x < constraintLeft
+                       && parentW + after.width <= constraintRight) {
+                wpopup->scheduled.geometry.x = parentW;
+            }
+        }
+    }
 }
 
 WAYLIB_SERVER_END_NAMESPACE
