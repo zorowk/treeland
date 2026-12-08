@@ -305,7 +305,8 @@ void SurfaceProtocolController::onSurfaceWrapperAdded(SurfaceWrapper *wrapper)
                                      updateDecorationTitleBar);
         updateDecorationTitleBar();
 
-        wrapper->setHideByWorkspace(!m_server->surfaceBelongsToCurrentSession(wrapper));
+        if (!m_server->surfaceBelongsToCurrentSession(wrapper))
+            wrapper->setHideByWorkspace(true);
 #endif
     }
 
