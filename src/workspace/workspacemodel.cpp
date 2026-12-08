@@ -67,16 +67,8 @@ void WorkspaceModel::setOpaque(bool opaque)
 void WorkspaceModel::addSurface(SurfaceWrapper *surface)
 {
     SurfaceListModel::addSurface(surface);
-    if (!m_opaque) {
-        surface->setOpacity(m_opaque ? 1.0 : 0.0);
-        surface->setHideByWorkspace(m_visible);
-        connect(this, &WorkspaceModel::opaqueChanged, surface, [this, surface]() {
-            surface->setHideByWorkspace(!m_visible);
-        });
-    } else {
-        surface->setHideByWorkspace(!m_visible);
-    }
-
+    surface->setOpacity(m_opaque ? 1.0 : 0.0);
+    surface->setHideByWorkspace(!m_visible);
     surface->setWorkspaceId(m_id);
 }
 

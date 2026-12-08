@@ -1429,8 +1429,8 @@ void SurfaceWrapper::requestSurfaceState(State newSurfaceState, bool animate)
 
     if (animate) {
         const QRectF targetGeometry = targetGeometryForState(newSurfaceState);
-        if (targetGeometry.isValid() && isVisible() && !m_sessionVisibilityChanging
-            && geometryAnimationEnabled(newSurfaceState)
+        if (targetGeometry.isValid() && isVisible() && !qFuzzyIsNull(opacity())
+            && !m_sessionVisibilityChanging && geometryAnimationEnabled(newSurfaceState)
             && startStateChangeAnimation(targetGeometry)) {
             return;
         }
@@ -2078,6 +2078,8 @@ void SurfaceWrapper::createNewOrClose(uint direction)
         return;
     if (!m_windowAnimationEnabled)
         return;
+    if (!m_hideByLockScreen && (m_hideByWorkspace || qFuzzyIsNull(opacity())))
+        return;
 
     if (m_windowAnimation || m_windowTransitionPending)
         return;
@@ -2437,6 +2439,8 @@ void SurfaceWrapper::startMinimizeAnimation(const QRectF &iconGeometry, uint dir
         return;
     }
     if (!WaylandServer::instance()->surfaceBelongsToCurrentSession(this))
+        return;
+    if (m_hideByWorkspace || qFuzzyIsNull(opacity()))
         return;
 
     m_minimizeAnimation =
