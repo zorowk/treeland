@@ -139,7 +139,7 @@ Multitaskview {
             y: output.outputItem.y
             width: output.outputItem.width
             height: output.outputItem.height
-            visible: output.source
+            visible: !!output.outputItem
 
             Wallpaper {
                 id: wallpaper

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
 
 #include "core/rootsurfacecontainer.h"
-#include "output/output.h"
+#include "output/logicaloutput.h"
 #include "server-bridge.h"
 #include "core/waylandserver.h"
 #include "wlr-output-management-unstable-v1.h"

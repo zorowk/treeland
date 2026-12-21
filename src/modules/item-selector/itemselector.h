@@ -23,7 +23,7 @@ class ItemSelector : public QQuickItem
 public:
     enum ItemType
     {
-        Output = 0x1,
+        LogicalOutput = 0x1,
         Window = 0x2,
         Surface = 0x4,
     };
@@ -62,7 +62,7 @@ private:
     QPointer<QQuickItem> m_hoveredItem{};
     QRectF m_selectionRegion{};
     QList<QPointer<QQuickItem>> m_selectableItems{};
-    ItemTypes m_selectionTypeHint{ ItemType::Window | ItemType::Output | ItemType::Surface };
+    ItemTypes m_selectionTypeHint{ ItemType::Window | ItemType::LogicalOutput | ItemType::Surface };
     QList<QPointer<WAYLIB_SERVER_NAMESPACE::WOutputItem>> m_outputItems;
     QPointer<Waylib::Server::WOutputItem> m_outputItem;
     bool m_defaultFilterEnabled{ true };

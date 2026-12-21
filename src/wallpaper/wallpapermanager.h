@@ -3,7 +3,7 @@
 
 #pragma once
 
-#include "output/output.h"
+#include "output/logicaloutput.h"
 #include "wallpaper/wallpaperconfig.h"
 
 #include <functional>
@@ -32,19 +32,19 @@ public:
     using LibraryProvider = std::function<WallpaperLibrary(wlr_output *)>;
     struct Services {
         LibraryProvider library;
-        std::function<const QList<Output *> &()> outputs;
+        std::function<const QList<LogicalOutput *> &()> outputs;
         std::function<TreelandWallpaperNotifierInterfaceV1 *()> notifier;
         TreelandWallpaperShellInterfaceV1 *factory;
     };
     WallpaperManager(TreelandUserConfig *config, Workspace *workspace, Services services,
                      QObject *parent = nullptr);
     ~WallpaperManager() override;
-    WallpaperOutputConfig getOutputConfig(Output *output);
+    WallpaperOutputConfig getOutputConfig(LogicalOutput *output);
     WallpaperOutputConfig getOutputConfig(wlr_output *output);
     WallpaperOutputConfig getOutputConfig(const QString &id);
     void defaultWallpaperConfig();
-    void ensureWallpaperConfigForOutput(Output *output);
-    bool configContainsOutput(Output *output);
+    void ensureWallpaperConfigForOutput(LogicalOutput *output);
+    bool configContainsOutput(LogicalOutput *output);
     QString wallpaperConfigToJsonString();
     void setOutputWallpaper(wlr_output *output,
                             int workspaceIndex,

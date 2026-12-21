@@ -102,14 +102,14 @@ WallpaperManager::~WallpaperManager()
 
 }
 
-WallpaperOutputConfig WallpaperManager::getOutputConfig(Output *output)
+WallpaperOutputConfig WallpaperManager::getOutputConfig(LogicalOutput *output)
 {
     return getOutputConfig(output->getOutputId());
 }
 
 WallpaperOutputConfig WallpaperManager::getOutputConfig(wlr_output *output)
 {
-    return getOutputConfig(Output::getOutputId(output));
+    return getOutputConfig(LogicalOutput::getOutputId(output));
 }
 
 WallpaperOutputConfig WallpaperManager::getOutputConfig(const QString &id)
@@ -152,7 +152,7 @@ void WallpaperManager::defaultWallpaperConfig()
 {
     Q_ASSERT(m_workspace);
     const QString defaultBackground = m_config->defaultBackground();
-    for (Output *output : std::as_const(m_services.outputs())) {
+    for (LogicalOutput *output : std::as_const(m_services.outputs())) {
         WallpaperOutputConfig outputConfig;
         applyDefaultWallpaper(defaultBackground,
                               outputConfig.lockscreenWallpaper,
@@ -171,7 +171,7 @@ void WallpaperManager::defaultWallpaperConfig()
     m_config->setWallpaperConfig(json);
 }
 
-void WallpaperManager::ensureWallpaperConfigForOutput(Output *output)
+void WallpaperManager::ensureWallpaperConfigForOutput(LogicalOutput *output)
 {
     if (!m_wallpaperConfigUpdated) {
         return;
@@ -231,7 +231,7 @@ void WallpaperManager::ensureWallpaperConfigForOutput(Output *output)
     Q_EMIT updateWallpaper();
 }
 
-bool WallpaperManager::configContainsOutput(Output *output)
+bool WallpaperManager::configContainsOutput(LogicalOutput *output)
 {
     if (m_wallpaperConfig.isEmpty()) {
         return false;
@@ -263,7 +263,7 @@ void WallpaperManager::setOutputWallpaper(wlr_output *output, [[maybe_unused]] i
 {
     bool update = false;
     for (WallpaperOutputConfig &outputConfig : m_wallpaperConfig) {
-        if (outputConfig.outputName == Output::getOutputId(output)) {
+        if (outputConfig.outputName == LogicalOutput::getOutputId(output)) {
             if (roles.testFlag(TreelandWallpaperInterfaceV1::Lockscreen)) {
                 if (outputConfig.lockscreenWallpaper != fileSource) {
                     update = true;
@@ -296,14 +296,14 @@ QMap<QString, TreelandWallpaperInterfaceV1::WallpaperType> WallpaperManager::glo
     QMap<QString, TreelandWallpaperInterfaceV1::WallpaperType> wallpapers;
     for (const WallpaperOutputConfig& output : std::as_const(m_wallpaperConfig)) {
         bool outputConnected = false;
-        for (Output *connectedOutput : std::as_const(m_services.outputs())) {
+        for (LogicalOutput *connectedOutput : std::as_const(m_services.outputs())) {
             if (output.outputName == connectedOutput->getOutputId()) {
                 outputConnected = true;
                 break;
             }
         }
         if (!outputConnected ||
-            (excludedOutput && output.outputName == Output::getOutputId(excludedOutput))) {
+            (excludedOutput && output.outputName == LogicalOutput::getOutputId(excludedOutput))) {
             continue;
         }
 
@@ -458,7 +458,7 @@ WallpaperManager::WallpaperInfo WallpaperManager::newWorkspaceWallpaper(wlr_outp
 void WallpaperManager::removeOutputWallpaper(wlr_output *output)
 {
     for (int i = 0; i < m_wallpaperConfig.size(); ++i) {
-        if (m_wallpaperConfig[i].outputName == Output::getOutputId(output)) {
+        if (m_wallpaperConfig[i].outputName == LogicalOutput::getOutputId(output)) {
             WallpaperOutputConfig &outputConfig = m_wallpaperConfig[i];
             QMap<QString, TreelandWallpaperInterfaceV1::WallpaperType> globalWallpapers = m_services.library(output);
             if (!globalWallpapers.contains(outputConfig.lockscreenWallpaper)) {
@@ -504,7 +504,7 @@ QString WallpaperManager::currentLockScreenWallpaper(WOutput *output)
 
 WallpaperOutputConfig WallpaperManager::currentGreeterWallpaper(const TreelandUserConfig &config, WOutput *output)
 {
-    const auto outputId = Output::getOutputId(output->handle());
+    const auto outputId = LogicalOutput::getOutputId(output->handle());
     const auto outputs = parseWallpaperConfig(config.wallpaperConfig()).value_or(QList<WallpaperOutputConfig>{});
     WallpaperOutputConfig fallback{};
     for (const auto &wallpaper : outputs) {
@@ -552,7 +552,7 @@ void WallpaperManager::onWallpaperAdded(TreelandWallpaperInterfaceV1 *interface)
 
     Q_ASSERT(m_workspace);
     for (int i = 0; i < m_wallpaperConfig.size(); ++i) {
-        if (m_wallpaperConfig[i].outputName == Output::getOutputId(output->handle())) {
+        if (m_wallpaperConfig[i].outputName == LogicalOutput::getOutputId(output->handle())) {
             WallpaperOutputConfig outputConfig = m_wallpaperConfig[i];
             interface->sendChanged(TreelandWallpaperInterfaceV1::Lockscreen, outputConfig.lockScreenWallpapertype, outputConfig.lockscreenWallpaper);
             for (WallpaperWorkspaceConfig workspaceConfig : std::as_const(outputConfig.workspaces)) {

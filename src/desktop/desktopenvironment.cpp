@@ -29,7 +29,7 @@ DesktopEnvironment::DesktopEnvironment(TreelandUserConfig *config, Workspace *wo
     , m_input(new InputManager(std::move(seatConfiguration), std::move(seats), runtime->seatManager(), runtime->backend(), this))
     , m_wallpaper(new WallpaperManager(config, workspace, {
         std::move(library),
-        [runtime]() -> const QList<Output *> & { return runtime->outputs(); },
+        [runtime]() -> const QList<LogicalOutput *> & { return runtime->outputs(); },
         [runtime] { return runtime->wallpaperNotifier(); },
         runtime->shellHandler()->wallpaperShell()
       }, this))

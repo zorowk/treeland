@@ -5,7 +5,7 @@
 
 #include "common/treelandlogging.h"
 #include "core/rootsurfacecontainer.h"
-#include "output.h"
+#include "output/logicaloutput.h"
 #include "outputmanager.h"
 
 #include <QSet>
@@ -62,7 +62,7 @@ PlacementTracker::WindowData PlacementTracker::dataForWindow(const SurfaceWrappe
     if (!surface)
         return data;
 
-    Output *owns = surface->ownsOutput();
+    LogicalOutput *owns = surface->ownsOutput();
     data.outputId = owns ? owns->getOutputId() : QString();
     data.geometry = surface->geometry();
     data.normalGeometry = surface->normalGeometry();
@@ -228,7 +228,7 @@ void PlacementTracker::restore(const QString &key)
     QSet<QString> activeOutputIds;
     const auto activeOutputs = m_outputManager->activeLayoutOutputs();
     activeOutputIds.reserve(activeOutputs.size());
-    for (Output *output : activeOutputs) {
+    for (LogicalOutput *output : activeOutputs) {
         const QString id = output ? output->getOutputId() : QString();
         if (!id.isEmpty())
             activeOutputIds.insert(id);
@@ -263,7 +263,7 @@ void PlacementTracker::restore(const QString &key)
 
         const auto it = dataMap.constFind(surface);
         if (it == dataMap.constEnd() || !it->isValid()) {
-            Output *owns = surface->ownsOutput();
+            LogicalOutput *owns = surface->ownsOutput();
             qCDebug(lcTlOutput) << "Skip restore for" << surface->appId()
                                 << "reason=no-saved-snapshot"
                                 << "targetLayout" << key
@@ -284,7 +284,7 @@ void PlacementTracker::restore(const QString &key)
                 previous = snapshotState(prevIt.value());
 
             if (Placement::shouldRestorePlacement(current, target, lastRestore, previous, activeOutputIds)) {
-                if (Output *targetOutput = m_outputManager->findActiveOutput(saved.outputId, saved.geometry)) {
+                if (LogicalOutput *targetOutput = m_outputManager->findActiveOutput(saved.outputId, saved.geometry)) {
                     qCDebug(lcTlOutput) << "Restoring placement for" << surface->appId()
                                         << "to output" << saved.outputId
                                         << "layout" << key
@@ -356,7 +356,7 @@ void PlacementTracker::onSurfaceOwnsOutputChanged()
     if (!canSave(surface))
         return;
 
-    Output *owns = surface->ownsOutput();
+    LogicalOutput *owns = surface->ownsOutput();
     const QString outputId = owns ? owns->getOutputId() : QString();
     if (outputId.isEmpty()) {
         m_data[m_currentKey].remove(surface);

@@ -8,7 +8,7 @@
 #include "core/rootsurfacecontainer.h"
 #include "surface/surfacewrapper.h"
 #include "surface/surfaceproxy.h"
-#include "output/output.h"
+#include "output/logicaloutput.h"
 #include "common/treelandlogging.h"
 #include "modules/appearance/appearanceinterfacev1.h"
 #include "modules/appearance/appearancemanagerinterfacev1.h"

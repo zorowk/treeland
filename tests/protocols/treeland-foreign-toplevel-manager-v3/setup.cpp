@@ -8,7 +8,7 @@
 #include "surface/surfacewrapper.h"
 #include "treeland-foreign-toplevel-manager-v3.h"
 #include "workspace/workspace.h"
-#include "output/output.h"
+#include "output/logicaloutput.h"
 
 #include <wbackend.h>
 #include <woutputrenderwindow.h>

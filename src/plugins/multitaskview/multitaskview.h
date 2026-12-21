@@ -11,13 +11,13 @@
 
 Q_MOC_INCLUDE("surface/surfacecontainer.h")
 Q_MOC_INCLUDE("workspace/workspacemodel.h")
-Q_MOC_INCLUDE("output/output.h")
+Q_MOC_INCLUDE("output/logicaloutput.h")
 class DesktopEnvironment;
 Q_MOC_INCLUDE("desktop/desktopenvironment.h")
 class SurfaceListModel;
 class SurfaceWrapper;
 class WorkspaceModel;
-class Output;
+class LogicalOutput;
 
 class Multitaskview : public QQuickItem, public IMultitaskView
 {
@@ -118,7 +118,7 @@ class MultitaskviewSurfaceModel : public QAbstractListModel
     Q_PROPERTY(bool modelReady READ modelReady NOTIFY modelReadyChanged FINAL)
     Q_PROPERTY(uint rows READ rows NOTIFY rowsChanged FINAL)
     Q_PROPERTY(qreal contentHeight READ contentHeight NOTIFY contentHeightChanged FINAL)
-    Q_PROPERTY(Output *output READ output WRITE setOutput NOTIFY outputChanged FINAL)
+    Q_PROPERTY(LogicalOutput *output READ output WRITE setOutput NOTIFY outputChanged FINAL)
     Q_PROPERTY(bool active READ isActive WRITE setActive NOTIFY activeChanged FINAL)
     Q_PROPERTY(uint count READ count NOTIFY countChanged FINAL)
 
@@ -196,8 +196,8 @@ public:
 
     qreal contentHeight() const;
 
-    Output *output() const;
-    void setOutput(Output *newOutput);
+    LogicalOutput *output() const;
+    void setOutput(LogicalOutput *newOutput);
 
     bool isActive() const;
     void setActive(bool active);
@@ -248,5 +248,5 @@ private:
     bool m_active{ false };
     QList<ModelDataPtr> m_toBeInserted;
     WorkspaceModel *m_workspace = nullptr;
-    Output *m_output = nullptr;
+    LogicalOutput *m_output = nullptr;
 };

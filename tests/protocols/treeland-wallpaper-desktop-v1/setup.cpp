@@ -6,7 +6,7 @@
 #include "core/rootsurfacecontainer.h"
 #include "core/waylandserver.h"
 #include "desktop/desktopenvironment.h"
-#include "output/output.h"
+#include "output/logicaloutput.h"
 #include "treelanduserconfig.hpp"
 #include "treeland-wallpaper-desktop-v1.h"
 

@@ -9,8 +9,9 @@ import Treeland
 OutputItem {
     id: rootOutputItem
     readonly property OutputViewport screenViewport: outputViewport
-    // Treeland::Output wrapper, assigned by Output::create().
+    // Treeland::LogicalOutput wrapper, assigned by LogicalOutput::create().
     property QtObject treelandOutput
+    property QtObject outputHead
     property bool forceSoftwareCursor: false
 
     devicePixelRatio: output?.scale ?? devicePixelRatio
@@ -19,7 +20,8 @@ OutputItem {
         id: cursorItem
 
         required property QtObject outputCursor
-        readonly property point rawPosition: parent.mapFromGlobal(cursor.position.x, cursor.position.y)
+        readonly property point rawPosition: parent && cursor
+            ? parent.mapFromGlobal(cursor.position.x, cursor.position.y) : Qt.point(0, 0)
         readonly property real effectiveScale: rootOutputItem.devicePixelRatio || 1.0
 
         // Align cursor position to pixel grid to prevent blur on fractional DPR displays
@@ -32,12 +34,12 @@ OutputItem {
             alignToPixelGrid(rawPosition.y)
         )
 
-        cursor: outputCursor.cursor
-        output: outputCursor.output.output
+        cursor: outputCursor?.cursor ?? null
+        output: outputCursor?.output?.output ?? null
         x: position.x - hotSpot.x
         y: position.y - hotSpot.y
-        visible: valid && outputCursor.visible
-        OutputLayer.enabled: !outputCursor.output.forceSoftwareCursor
+        visible: valid && !!outputCursor?.visible
+        OutputLayer.enabled: !!outputCursor?.output && !outputCursor.output.forceSoftwareCursor
         OutputLayer.keepLayer: true
         OutputLayer.outputs: [screenViewport]
         OutputLayer.flags: OutputLayer.Cursor
@@ -66,15 +68,23 @@ OutputItem {
             id: setTransform
 
             property var scheduleTransform
-            onTriggered: treelandOutput.setTransform(scheduleTransform)
+            onTriggered: outputHead.setTransform(scheduleTransform)
             interval: rotationAnimator.duration / 2
         }
 
         // Rotation requests (protocol or menu) go through
-        // Output::rotationOutput(); this handler provides the animation.
+        // OutputHead::rotationOutput(); this handler provides the animation.
         Component.onCompleted: {
-            treelandOutput.rotationOutputHandler = function(transform) {
+            outputHead.rotationOutputHandler = function(transform) {
                 outputViewport.rotationOutput(transform)
+            }
+        }
+
+        Connections {
+            target: rootOutputItem.outputHead
+            function onCancelPendingRotation() {
+                setTransform.stop()
+                rotationAnimator.complete()
             }
         }
 
@@ -99,7 +109,7 @@ OutputItem {
                 // of waiting for the half-way timer.
                 rotationAnimator.complete()
                 rotation = rotationAngle(orientation)
-                treelandOutput.setTransform(orientation)
+                outputHead.setTransform(orientation)
                 return
             }
 
@@ -240,7 +250,7 @@ OutputItem {
     }
 
     function setTransform(transform) {
-        treelandOutput.rotationOutput(transform)
+        outputHead.rotationOutput(transform)
     }
 
     function setScale(scale) {

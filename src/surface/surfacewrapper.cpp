@@ -9,7 +9,7 @@
 
 #include "common/treelandlogging.h"
 #include "core/qmlengine.h"
-#include "output/output.h"
+#include "output/logicaloutput.h"
 #include "placement/placement.h"
 #include "core/waylandserver.h"
 #include "surface/surfacewindowtransition.h"
@@ -1294,12 +1294,12 @@ SurfaceWrapper *SurfaceWrapper::parentSurface() const
     return m_parentSurface;
 }
 
-Output *SurfaceWrapper::ownsOutput() const
+LogicalOutput *SurfaceWrapper::ownsOutput() const
 {
     return m_ownsOutput;
 }
 
-void SurfaceWrapper::setOwnsOutput(Output *newOwnsOutput)
+void SurfaceWrapper::setOwnsOutput(LogicalOutput *newOwnsOutput)
 {
     if (m_wrapperAboutToRemove)
         return;
@@ -2946,7 +2946,7 @@ void SurfaceWrapper::incrementInteractiveMoveResizeCount()
     Q_EMIT interactiveMoveResizeCountChanged();
 }
 
-void SurfaceWrapper::restorePlacement(Output *targetOutput,
+void SurfaceWrapper::restorePlacement(LogicalOutput *targetOutput,
                                       State targetState,
                                       TileMode targetTileMode,
                                       const QRectF &targetGeometry,
@@ -3075,7 +3075,7 @@ void SurfaceWrapper::restorePlacement(Output *targetOutput,
     }
 }
 
-void SurfaceWrapper::applyTileMode(TileMode mode, Output *output)
+void SurfaceWrapper::applyTileMode(TileMode mode, LogicalOutput *output)
 {
     if (mode == TileMode::None) {
         cancelTileMode();
@@ -3124,7 +3124,7 @@ void SurfaceWrapper::enterFullscreen(WOutput *targetOutput)
     if (targetOutput) {
         auto *server = WaylandServer::instance();
         auto *target = server ? server->getOutput(targetOutput) : nullptr;
-        if (target && target->isSource()) {
+        if (target && target->sourceHead()) {
             if (target != m_ownsOutput)
                 setOwnsOutput(target);
         }

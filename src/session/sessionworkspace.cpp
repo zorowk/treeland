@@ -6,7 +6,7 @@
 #include "core/rootsurfacecontainer.h"
 #include "core/waylandserver.h"
 #include "workspace/workspace.h"
-#include "output/output.h"
+#include "output/logicaloutput.h"
 #include "surface/surfacewrapper.h"
 #include "treelanduserconfig.hpp"
 
@@ -118,7 +118,7 @@ void SessionWorkspace::syncOutputs()
         return;
     QList<QPointer<WOutput>> outputs;
     for (auto *output : m_root->outputs()) {
-        connect(output, &Output::activeChanged, this, &SessionWorkspace::syncOutputs, Qt::UniqueConnection);
+        connect(output, &LogicalOutput::activeChanged, this, &SessionWorkspace::syncOutputs, Qt::UniqueConnection);
         if (!output->isActive())
             continue;
         if (auto *native = output->output())

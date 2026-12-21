@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
 
 #include "core/rootsurfacecontainer.h"
-#include "output/output.h"
+#include "output/logicaloutput.h"
 #include "core/waylandserver.h"
 #include "wlr-output-power-management-unstable-v1.h"
 
@@ -21,8 +21,8 @@ extern "C" void output_power_read_server_state(void *data)
     const auto outputs = root->outputs();
     state.output_count = outputs.size();
     if (!outputs.isEmpty()) {
-        Output *output = outputs.constFirst();
-        state.enabled = output->isEnabled();
+        LogicalOutput *output = outputs.constFirst();
+        state.enabled = output->output()->isEnabled();
         // DPMS is a power operation, not a topology one: the head keeps its place
         // in the desktop, so the request must leave both of these alone.
         state.active = output->isActive();

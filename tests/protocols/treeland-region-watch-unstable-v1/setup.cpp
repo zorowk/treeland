@@ -6,7 +6,7 @@
 #include "treeland-region-watch-unstable-v1.h"
 
 #include "core/rootsurfacecontainer.h"
-#include "output/output.h"
+#include "output/logicaloutput.h"
 
 #include <wbackend.h>
 #include <wserver.h>

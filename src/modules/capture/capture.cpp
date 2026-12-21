@@ -47,7 +47,7 @@ CaptureSource *CaptureContextV1::source() const
 static inline uint32_t captureSourceTypeToProtocol(CaptureSource::CaptureSourceType type)
 {
     switch (type) {
-    case CaptureSource::Output:
+    case CaptureSource::LogicalOutput:
         return 0x1;
     case CaptureSource::Window:
     case CaptureSource::Surface:
@@ -674,7 +674,7 @@ void CaptureSourceSelector::updateItemSelectorItemTypes()
         m_itemSelector->setSelectionTypeHint(selectionModeToItemTypes(m_selectionMode));
     } else {
         // Always item select output in non-item selection mode
-        m_itemSelector->setSelectionTypeHint(ItemSelector::Output);
+        m_itemSelector->setSelectionTypeHint(ItemSelector::LogicalOutput);
     }
 }
 
@@ -1034,7 +1034,7 @@ QSize CaptureSourceOutput::sourceSize() const
 
 CaptureSource::CaptureSourceType CaptureSourceOutput::sourceType()
 {
-    return CaptureSource::Output;
+    return CaptureSource::LogicalOutput;
 }
 
 CaptureSourceRegion::CaptureSourceRegion(WOutputViewport *viewport, const QRect &region)
@@ -1153,7 +1153,7 @@ CaptureSource::CaptureSourceHint CaptureSourceSelector::selectionModeHint(
 {
     switch (selectionMode) {
     case SelectionMode::SelectOutput:
-        return CaptureSource::Output;
+        return CaptureSource::LogicalOutput;
     case SelectionMode::SelectRegion:
         return CaptureSource::Region;
     case SelectionMode::SelectWindow:
@@ -1168,9 +1168,9 @@ ItemSelector::ItemTypes CaptureSourceSelector::selectionModeToItemTypes(
 {
     switch (selectionMode) {
     case SelectionMode::SelectOutput:
-        return ItemSelector::Output;
+        return ItemSelector::LogicalOutput;
     case SelectionMode::SelectRegion:
-        return ItemSelector::Output | ItemSelector::Window | ItemSelector::Surface;
+        return ItemSelector::LogicalOutput | ItemSelector::Window | ItemSelector::Surface;
     case SelectionMode::SelectWindow:
         return ItemSelector::Surface;
     default:
@@ -1216,7 +1216,7 @@ void ToolBarModel::updateModel()
     if (sourceHint.testAnyFlags({ CaptureSource::Surface | CaptureSource::Window })) {
         m_data.push_back({ "select_window", CaptureSourceSelector::SelectionMode::SelectWindow });
     }
-    if (sourceHint.testFlag(CaptureSource::Output)) {
+    if (sourceHint.testFlag(CaptureSource::LogicalOutput)) {
         m_data.push_back({ "select_output", CaptureSourceSelector::SelectionMode::SelectOutput });
     }
     Q_EMIT countChanged();

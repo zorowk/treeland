@@ -8,7 +8,7 @@
 #include "core/waylandserver.h"
 #include "surface/surfacewrapper.h"
 #include "workspace/workspace.h"
-#include "output/output.h"
+#include "output/logicaloutput.h"
 
 #include <QEventLoop>
 #include <QFutureWatcher>

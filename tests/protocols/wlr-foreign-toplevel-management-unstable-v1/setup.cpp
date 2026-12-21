@@ -8,7 +8,7 @@
 #include "surface/surfacewrapper.h"
 #include "wlr-foreign-toplevel-management-unstable-v1.h"
 #include "workspace/workspace.h"
-#include "output/output.h"
+#include "output/logicaloutput.h"
 
 #include <woutputrenderwindow.h>
 #include <woutputviewport.h>

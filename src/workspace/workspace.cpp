@@ -7,7 +7,7 @@
 
 #include "common/treelandlogging.h"
 #include "core/rootsurfacecontainer.h"
-#include "output/output.h"
+#include "output/logicaloutput.h"
 #include "core/waylandserver.h"
 #include "surface/surfacecontainer.h"
 #include "surface/surfacewrapper.h"
@@ -404,25 +404,26 @@ namespace {
 
 // Copy-mode proxies mirror a real output, and a disabled output reports stale
 // geometry: neither may own a window.
-bool canOwnWindow(Output *candidate)
+bool canOwnWindow(LogicalOutput *candidate)
 {
-    return candidate && candidate->isSource() && candidate->isActive();
+    return candidate && candidate->sourceHead() && candidate->output()
+        && candidate->output()->isEnabled();
 }
 
 // Zero means "no overlap", which must never win: the caller then keeps the
 // cursor/primary fallback for a window that is entirely off screen.
-qreal windowOverlapArea(Output *candidate, const QRectF &windowGeometry)
+qreal windowOverlapArea(LogicalOutput *candidate, const QRectF &windowGeometry)
 {
     const QRectF intersection = candidate->geometry() & windowGeometry;
     return intersection.isEmpty() ? 0.0 : intersection.width() * intersection.height();
 }
 
-Output *outputWithLargestOverlap(Output *current, const QList<WOutput *> &outputs,
+LogicalOutput *outputWithLargestOverlap(LogicalOutput *current, const QList<WOutput *> &outputs,
                                  const QRectF &windowGeometry)
 {
     // The current output is tried first, so a window split exactly in half stays
     // put instead of hopping between screens on every pixel moved.
-    Output *best = nullptr;
+    LogicalOutput *best = nullptr;
     qreal bestArea = 0.0;
     if (canOwnWindow(current)) {
         const qreal area = windowOverlapArea(current, windowGeometry);
@@ -434,7 +435,7 @@ Output *outputWithLargestOverlap(Output *current, const QList<WOutput *> &output
 
     auto *server = WaylandServer::instance();
     for (WOutput *woutput : outputs) {
-        Output *candidate = server->getOutput(woutput);
+        LogicalOutput *candidate = server->getOutput(woutput);
         if (!canOwnWindow(candidate))
             continue;
         const qreal area = windowOverlapArea(candidate, windowGeometry);
@@ -457,7 +458,7 @@ void Workspace::updateSurfaceOwnsOutput(SurfaceWrapper *surface)
     auto *server = WaylandServer::instance();
     auto *current = surface->ownsOutput();
 
-    Output *output = nullptr;
+    LogicalOutput *output = nullptr;
     if (!surface->positionAutomatic())
         output = outputWithLargestOverlap(current, outputs, surface->geometry());
 

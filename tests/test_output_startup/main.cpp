@@ -6,7 +6,7 @@
 #include "core/waylandserver.h"
 #include "dconfig/dconfigmanager.h"
 #include "modules/output-group/outputgroupmanagerinterfacev1.h"
-#include "output/output.h"
+#include "output/logicaloutput.h"
 #include "output/outputmanager.h"
 #include "outputconfig.hpp"
 #include "server-bridge.h"
@@ -23,7 +23,6 @@
 #include <woutput.h>
 #include <woutputitem.h>
 #include <woutputlayout.h>
-#include <wscopedvalue.h>
 #include <wlr_all.h>
 
 #include <QAbstractItemModel>
@@ -211,8 +210,14 @@ private Q_SLOTS:
         auto *outputManager = server->outputHardware();
         QVERIFY(outputManager);
         installHeadlessIdentityHook(server->backend());
+        if (singleOutputStartupSeeded()) {
+            QTRY_VERIFY_WITH_TIMEOUT(outputManager->initialOutputScanFinished()
+                                         && outputManager->outputs().size() == 2, 20s);
+            return;
+        }
         QTRY_VERIFY_WITH_TIMEOUT(outputManager->initialOutputScanFinished()
-                                     && outputManager->outputs().size() == 2,
+                                     && outputManager->outputs().size() == 1
+                                     && outputManager->outputs().first()->heads().size() == 2,
                                  20s);
     }
 
@@ -220,7 +225,8 @@ private Q_SLOTS:
     {
         auto *server = WaylandServer::instance();
         QVERIFY(server && server->outputHardware());
-        QCOMPARE(server->outputHardware()->outputs().size(), 2);
+        QCOMPARE(server->outputHardware()->outputs().size(), 1);
+        QCOMPARE(server->outputHardware()->outputs().first()->heads().size(), 2);
     }
 
     void cleanup()
@@ -259,11 +265,13 @@ private Q_SLOTS:
         }
 
         if (outputManager && layout) {
-            for (Output *output : std::as_const(outputManager->outputs())) {
+            for (LogicalOutput *output : std::as_const(outputManager->outputs())) {
                 if (!output || !output->output())
                     continue;
-                if (!output->output()->isEnabled())
-                    output->activate();
+                if (!output->isActive())
+                    output->enable();
+                else if (!output->output()->isEnabled())
+                    output->sourceHead()->setPower(true);
                 if (!layout->outputs().contains(output->output()))
                     layout->autoAdd(output->output());
             }
@@ -281,18 +289,21 @@ private Q_SLOTS:
         auto *layout = root ? root->outputLayout() : nullptr;
         QVERIFY(layout);
 
-        Output *out1 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid1));
-        Output *out2 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid2));
+        QCOMPARE(outputManager->outputs().size(), 1);
+        LogicalOutput *out1 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid1));
+        LogicalOutput *out2 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid2));
         QVERIFY(out1 && out1->output());
-        QVERIFY(out2 && out2->output());
-
-        QCOMPARE(out1->getOutputId(), QStringLiteral("HEADLESS-1"));
-        QCOMPARE(out2->getOutputId(), QStringLiteral("HEADLESS-2"));
-        QVERIFY(out1->isSource());
-        QVERIFY(!out2->isSource());
-        QCOMPARE(out2->proxyOutput(), out1);
-        QVERIFY(layout->outputs().contains(out1->output()));
-        QVERIFY(!layout->outputs().contains(out2->output()));
+        QVERIFY(out2 == out1);
+        QCOMPARE(out1->heads().size(), 2);
+        QCOMPARE(out1->mirrorHeads().size(), 1);
+        OutputHead *sourceHead = out1->sourceHead();
+        OutputHead *mirrorHead = out1->mirrorHeads().first();
+        QVERIFY(sourceHead && mirrorHead);
+        QCOMPARE(sourceHead->getOutputId(), QStringLiteral("HEADLESS-1"));
+        QCOMPARE(mirrorHead->getOutputId(), QStringLiteral("HEADLESS-2"));
+        QCOMPARE(mirrorHead->mirrorSource(), sourceHead);
+        QVERIFY(layout->outputs().contains(sourceHead->output()));
+        QVERIFY(!layout->outputs().contains(mirrorHead->output()));
         QCOMPARE(root->primaryOutput(), out1);
         QCOMPARE(outputManager->mode(), OutputManager::Mode::Copy);
 
@@ -385,7 +396,7 @@ private Q_SLOTS:
         cfg->setJoinTime(2000);
         cfg->setLastSetSourceTime(0);
 
-        Output *out1 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid1));
+        LogicalOutput *out1 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid1));
         QVERIFY(out1);
 
         QSignalSpy rowsInsertedSpy(root->outputModel(), &QAbstractItemModel::rowsInserted);
@@ -395,14 +406,20 @@ private Q_SLOTS:
         WOutput *wout = addHeadlessOutputWithIdentity("StartupMirror", "SN-M1");
         QVERIFY(wout);
 
-        QTRY_COMPARE_WITH_TIMEOUT(outputManager->outputs().size(), beforeOutputs + 1, 10s);
-        Output *added = outputManager->findOutputByUuid(QString::fromLatin1(kUuid3));
-        QVERIFY(added);
-        QVERIFY(!added->isSource());
-        QCOMPARE(added->proxyOutput(), out1);
+        QTRY_COMPARE_WITH_TIMEOUT(out1->heads().size(), 2, 10s);
+        LogicalOutput *added = outputManager->findOutputByUuid(QString::fromLatin1(kUuid3));
+        QCOMPARE(added, out1);
+        OutputHead *mirrorHead = nullptr;
+        for (auto *head : out1->heads()) {
+            if (head && head->uuid() == QString::fromLatin1(kUuid3))
+                mirrorHead = head;
+        }
+        QVERIFY(mirrorHead);
+        QVERIFY(mirrorHead->mirrorSource() == out1->sourceHead());
         QVERIFY(root->outputLayout());
         QVERIFY(!root->outputLayout()->outputs().contains(wout));
-        QCOMPARE(rowsInsertedSpy.count(), 1);
+        QCOMPARE(outputManager->outputs().size(), beforeOutputs);
+        QCOMPARE(rowsInsertedSpy.count(), 0);
         QCOMPARE(rowsRemovedSpy.count(), 0);
         QCOMPARE(outputManager->mode(), OutputManager::Mode::Copy);
     }
@@ -428,11 +445,12 @@ private Q_SLOTS:
         // The initial output scan already converged on the seeded
         // single-output selection before this test runs, so these read no
         // runtime write-then-read-back race.
-        Output *out1 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid1));
-        Output *out2 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid2));
+        LogicalOutput *out1 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid1));
+        LogicalOutput *out2 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid2));
         QVERIFY(out1 && out1->output());
         QVERIFY(out2 && out2->output());
         QCOMPARE(server->globalConfig()->singleOutputId(), out1->getOutputId());
+
         QVERIFY(out1->output()->isEnabled());
         QVERIFY(!out2->output()->isEnabled());
         QVERIFY(layout->outputs().contains(out1->output()));
@@ -447,7 +465,7 @@ private Q_SLOTS:
         QVERIFY(wout);
 
         QTRY_COMPARE_WITH_TIMEOUT(outputManager->outputs().size(), beforeOutputs + 1, 10s);
-        Output *added = outputManager->outputFor(wout);
+        LogicalOutput *added = outputManager->outputFor(wout);
         QVERIFY(added);
         QVERIFY(root->outputs().contains(added));
         QVERIFY(!wout->isEnabled());
@@ -475,10 +493,10 @@ private Q_SLOTS:
             QVERIFY(groupManager->dissolveGroup(group.name));
         QTRY_COMPARE_WITH_TIMEOUT(outputManager->mode(), OutputManager::Mode::Extension, 5s);
 
-        Output *out1 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid1));
-        Output *out2 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid2));
+        LogicalOutput *out1 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid1));
+        LogicalOutput *out2 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid2));
         QVERIFY(out1 && out1->output() && out2 && out2->output());
-        out2->activate();
+        out2->enable();
         if (!layout->outputs().contains(out2->output()))
             layout->autoAdd(out2->output());
         QTRY_VERIFY_WITH_TIMEOUT(out2->output()->isEnabled(), 5s);
@@ -493,27 +511,26 @@ private Q_SLOTS:
         // disable the other output and finish an apply through the
         // output-management path, so OutputManager itself (self write)
         // persists the resulting single-output id.
-        out2->deactivate();
-        if (layout->outputs().contains(out2->output()))
-            layout->remove(out2->output());
-        wlr_output_configuration_v1 *selectConfig = wlr_output_configuration_v1_create();
+        auto *selectConfig = wlr_output_configuration_v1_create();
         QVERIFY(selectConfig);
-        channel->configure(protocol, selectConfig, false);
-        wlr_output_configuration_v1_destroy(selectConfig);
+        auto *disabled = wlr_output_configuration_head_v1_create(selectConfig, out2->output()->handle());
+        QVERIFY(disabled);
+        disabled->state.enabled = false;
+        wl_signal_emit_mutable(&protocol->handle()->events.apply, selectConfig);
         QTRY_VERIFY_WITH_TIMEOUT(server->globalConfig()->singleOutputId() == out1->getOutputId(), 5s);
         QVERIFY(!out2->output()->isEnabled());
 
         // Simulate output-management leaving single-output mode: enable the
         // other output, then finish an apply through the output-management
         // path so OutputManager itself stores the new single-output state.
-        out2->activate();
-        if (!layout->outputs().contains(out2->output()))
-            layout->autoAdd(out2->output());
-        QTRY_VERIFY_WITH_TIMEOUT(out2->output()->isEnabled(), 5s);
-        wlr_output_configuration_v1 *clearConfig = wlr_output_configuration_v1_create();
+        auto *clearConfig = wlr_output_configuration_v1_create();
         QVERIFY(clearConfig);
-        channel->configure(protocol, clearConfig, false);
-        wlr_output_configuration_v1_destroy(clearConfig);
+        auto *enabled = wlr_output_configuration_head_v1_create(clearConfig, out2->output()->handle());
+        QVERIFY(enabled);
+        enabled->state.enabled = true;
+        enabled->state.x = out1->geometry().width();
+        wl_signal_emit_mutable(&protocol->handle()->events.apply, clearConfig);
+        QTRY_VERIFY_WITH_TIMEOUT(out2->output()->isEnabled(), 5s);
         QTRY_VERIFY_WITH_TIMEOUT(server->globalConfig()->singleOutputId().isEmpty(), 5s);
 
         // By design, a raw external DConfig write (no corresponding apply)
@@ -555,9 +572,9 @@ private Q_SLOTS:
         QVERIFY(wout3);
         QTRY_COMPARE_WITH_TIMEOUT(outputManager->outputs().size(), 3, 10s);
 
-        Output *out1 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid1));
-        Output *out2 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid2));
-        Output *out3 = outputManager->findOutputByUuid(out3Uuid);
+        LogicalOutput *out1 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid1));
+        LogicalOutput *out2 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid2));
+        LogicalOutput *out3 = outputManager->findOutputByUuid(out3Uuid);
         QVERIFY(out1 && out2 && out3);
         QVERIFY(out1->output() && out2->output() && out3->output());
         QTRY_VERIFY_WITH_TIMEOUT(out1->output()->isEnabled()
@@ -571,9 +588,9 @@ private Q_SLOTS:
         QVERIFY(!groupName.isEmpty());
         QTRY_COMPARE_WITH_TIMEOUT(outputManager->mode(), OutputManager::Mode::Copy, 5s);
 
-        Output *source = outputManager->findOutputByUuid(out3Uuid);
-        Output *selectedMirror = outputManager->findOutputByUuid(QString::fromLatin1(kUuid1));
-        Output *otherMirror = outputManager->findOutputByUuid(QString::fromLatin1(kUuid2));
+        auto *source = outputManager->outputHeadByUuid(out3Uuid);
+        auto *selectedMirror = outputManager->outputHeadByUuid(QString::fromLatin1(kUuid1));
+        auto *otherMirror = outputManager->outputHeadByUuid(QString::fromLatin1(kUuid2));
         QVERIFY(source && source->isSource() && source->output());
         QVERIFY(selectedMirror && !selectedMirror->isSource() && selectedMirror->output());
         QVERIFY(otherMirror && !otherMirror->isSource() && otherMirror->output());
@@ -600,28 +617,16 @@ private Q_SLOTS:
         const auto disconnectLayoutAdded =
             qScopeGuard([layoutAdded] { QObject::disconnect(layoutAdded); });
 
-        // Select the mirror the way a real client does: disable the other
-        // mirror AND the group's source, then finish an apply through the
-        // output-management path. OutputManager only promotes a mirror into
-        // a normal, laid-out output once no available source is left for its
-        // group (storeSingleOutputConfig/applyOutputGroups self write) --
-        // leaving the source enabled would keep the selected head a mirror
-        // outside the layout. A raw external DConfig write with no
-        // corresponding apply is intentionally not reconciled live
-        // (TASK-390751). isOutputAvailable()/storeSingleOutputConfig() key off
-        // isActive(), not the raw wlr enabled flag, so disabling through
-        // deactivate() (not a bare wlr_output_commit_state) is what actually
-        // drops availability for the group.
-        otherMirror->deactivate();
-        source->deactivate();
-        if (layout->outputs().contains(otherWOutput))
-            layout->remove(otherWOutput);
-        if (layout->outputs().contains(source->output()))
-            layout->remove(source->output());
-        wlr_output_configuration_v1 *selectConfig = wlr_output_configuration_v1_create();
+        // Keep the selected mirror active while disabling both other heads
+        // in one request. The protocol takes ownership of the configuration.
+        auto *selectConfig = wlr_output_configuration_v1_create();
         QVERIFY(selectConfig);
-        channel->configure(protocol, selectConfig, false);
-        wlr_output_configuration_v1_destroy(selectConfig);
+        for (auto *head : { source, otherMirror }) {
+            auto *disabled = wlr_output_configuration_head_v1_create(selectConfig, head->output()->handle());
+            QVERIFY(disabled);
+            disabled->state.enabled = false;
+        }
+        wl_signal_emit_mutable(&protocol->handle()->events.apply, selectConfig);
 
         QTRY_VERIFY_WITH_TIMEOUT(layout->outputs().contains(selectedWOutput), 5s);
         QTRY_VERIFY_WITH_TIMEOUT(!otherWOutput->isEnabled(), 5s);
@@ -649,9 +654,9 @@ private Q_SLOTS:
         server->globalConfig()->setPrimaryOutputId(QString());
         flushConfig(server->globalConfig());
 
-        Output *out2 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid2));
+        LogicalOutput *out2 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid2));
         QVERIFY(out2 && out2->output());
-        out2->activate();
+        out2->enable();
         if (!layout->outputs().contains(out2->output())) {
             layout->autoAdd(out2->output());
         }
@@ -669,20 +674,18 @@ private Q_SLOTS:
         cfg->setJoinTime(1000);
         cfg->setLastSetSourceTime(futureSourceTime);
 
-        const int beforeOutputs = outputManager->outputs().size();
         WOutput *wout = addHeadlessOutputWithIdentity("StartupPromoted", "SN-P1");
         QVERIFY(wout);
 
-        QTRY_COMPARE_WITH_TIMEOUT(outputManager->outputs().size(), beforeOutputs + 1, 10s);
         QTRY_VERIFY_WITH_TIMEOUT(
             [&]() {
-                Output *promoted = outputManager->findOutputByUuid(QString::fromLatin1(kUuid5));
-                Output *currentOut2 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid2));
-                return promoted && promoted->isSource()
-                    && currentOut2 && !currentOut2->isSource()
-                    && currentOut2->proxyOutput() == promoted
-                    && layout->outputs().contains(promoted->output())
-                    && !layout->outputs().contains(currentOut2->output());
+                LogicalOutput *promoted = outputManager->findOutputByUuid(QString::fromLatin1(kUuid5));
+                LogicalOutput *currentOut2 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid2));
+                return promoted && promoted->sourceHead() && currentOut2 == promoted
+                    && promoted->mirrorHeads().size() == 1
+                    && promoted->mirrorHeads().first()->uuid() == QString::fromLatin1(kUuid2)
+                    && layout->outputs().contains(promoted->sourceHead()->output())
+                    && !layout->outputs().contains(promoted->mirrorHeads().first()->output());
             }(),
             10s);
         QCOMPARE(outputManager->mode(), OutputManager::Mode::Copy);
@@ -716,9 +719,9 @@ private Q_SLOTS:
         WOutput *wout = addHeadlessOutputWithIdentity("StartupDirect", "SN-D1", 1920, 1080);
         QVERIFY(wout);
 
-        Output *added = outputManager->outputFor(wout);
+        LogicalOutput *added = outputManager->outputFor(wout);
         QVERIFY(added);
-        QVERIFY(added->isSource());
+        QVERIFY(added->sourceHead());
         QVERIFY(wout->isEnabled());
         // Only a direct initial commit (not staged next-frame extraState) updates
         // physical scale and orientation synchronously during outputAdded.
@@ -747,31 +750,27 @@ private Q_SLOTS:
             QVERIFY(groupManager->dissolveGroup(group.name));
         QTRY_COMPARE_WITH_TIMEOUT(outputManager->mode(), OutputManager::Mode::Extension, 5s);
 
-        Output *output = outputManager->findOutputByUuid(QString::fromLatin1(kUuid1));
+        LogicalOutput *output = outputManager->findOutputByUuid(QString::fromLatin1(kUuid1));
         QVERIFY(output && output->output());
-        QVERIFY(output->isActive() && output->isEnabled());
+        QVERIFY(output->isActive() && output->output()->isEnabled());
         root->setPrimaryOutput(output);
         QCOMPARE(root->primaryOutput(), output);
 
-        QSignalSpy activeSpy(output, &Output::activeChanged);
+        QSignalSpy activeSpy(output, &LogicalOutput::activeChanged);
         QSignalSpy configurationSpy(outputManager, &OutputManager::configurationChanged);
 
         // The primitive zwlr_output_power_v1 set_mode uses for MODE_OFF.
-        QVERIFY(output->setPoweredOn(false));
+        QVERIFY(output->sourceHead()->setPower(false));
 
         QVERIFY2(output->isActive(), "DPMS must not take the output out of the desktop");
-        QVERIFY2(!output->isEnabled(), "DPMS must switch the panel off");
+        QVERIFY2(!output->output()->isEnabled(), "DPMS must switch the panel off");
         QVERIFY(layout->outputs().contains(output->output()));
         QVERIFY(root->outputs().contains(output));
         QCOMPARE(root->primaryOutput(), output);
         QCOMPARE(activeSpy.count(), 0);
         QCOMPARE(configurationSpy.count(), 0);
 
-        // Waking must not move the desktop either: the output never left it, so
-        // nothing may be published. The headless backend clears
-        // wlr_output::current_mode on disable and the wake path refuses to commit
-        // an enable without a mode, so the panel stays off here and only the
-        // desktop side is asserted.
+        // A wake request must not change desktop membership or configuration.
         outputManager->wakePoweredOffOutputs();
 
         QVERIFY(output->isActive());
@@ -796,26 +795,23 @@ private Q_SLOTS:
             QVERIFY(groupManager->dissolveGroup(group.name));
         QTRY_COMPARE_WITH_TIMEOUT(outputManager->mode(), OutputManager::Mode::Extension, 5s);
 
-        Output *asleep = outputManager->findOutputByUuid(QString::fromLatin1(kUuid1));
+        LogicalOutput *asleep = outputManager->findOutputByUuid(QString::fromLatin1(kUuid1));
         QVERIFY(asleep && asleep->output());
-        QVERIFY(asleep->setPoweredOn(false));
-        QVERIFY(asleep->isActive() && !asleep->isEnabled());
+        QVERIFY(asleep->sourceHead()->setPower(false));
+        QVERIFY(asleep->isActive() && !asleep->output()->isEnabled());
 
         const int beforeOutputs = outputManager->outputs().size();
         WOutput *wout = addHeadlessOutputWithIdentity("StartupAsleep", "SN-A1");
         QVERIFY(wout);
         QTRY_COMPARE_WITH_TIMEOUT(outputManager->outputs().size(), beforeOutputs + 1, 10s);
 
-        Output *added = outputManager->outputFor(wout);
+        LogicalOutput *added = outputManager->outputFor(wout);
         QVERIFY(added && added->isActive());
-        QVERIFY2(!asleep->isEnabled(), "hotplug must not wake a sleeping output");
+        QVERIFY2(!asleep->output()->isEnabled(), "hotplug must not wake a sleeping output");
         QVERIFY2(asleep->isActive(), "hotplug must not take a sleeping output out of the desktop");
     }
 
-    // Leaving copy mode rebuilds the mirror into a normal output: the panel goes off
-    // while deactivate() detaches the hardware layers and comes back up with
-    // activate(), so a mirror that was only asleep ends up awake as a plain desktop
-    // output instead of staying dark behind the user's back.
+    // An asleep mirror wakes when it becomes an independent desktop.
     void copyModeExitWakesAsleepOutput()
     {
         auto *server = WaylandServer::instance();
@@ -834,18 +830,18 @@ private Q_SLOTS:
         QVERIFY(!groupName.isEmpty());
         QTRY_COMPARE_WITH_TIMEOUT(outputManager->mode(), OutputManager::Mode::Copy, 5s);
 
-        Output *mirror = outputManager->findOutputByUuid(QString::fromLatin1(kUuid2));
+        auto *mirror = outputManager->outputHeadByUuid(QString::fromLatin1(kUuid2));
         QVERIFY(mirror && !mirror->isSource());
-        QVERIFY(mirror->setPoweredOn(false));
-        QVERIFY(mirror->isActive() && !mirror->isEnabled());
+        QVERIFY(mirror->setPower(false));
+        QVERIFY(mirror->active() && !mirror->output()->isEnabled());
 
         QVERIFY(groupManager->dissolveGroup(groupName));
         QTRY_COMPARE_WITH_TIMEOUT(outputManager->mode(), OutputManager::Mode::Extension, 5s);
 
-        Output *restored = outputManager->findOutputByUuid(QString::fromLatin1(kUuid2));
+        auto *restored = outputManager->outputHeadByUuid(QString::fromLatin1(kUuid2));
         QVERIFY(restored && restored->isSource() && restored->output());
-        QVERIFY2(restored->isActive(), "leaving copy mode must keep the output in the desktop");
-        QVERIFY2(restored->isEnabled(), "leaving copy mode brings the output back up awake");
+        QVERIFY2(restored->active(), "leaving copy mode must keep the output in the desktop");
+        QVERIFY2(restored->output()->isEnabled(), "leaving copy mode brings the output back up awake");
         QVERIFY(layout->outputs().contains(restored->output()));
     }
 
@@ -866,9 +862,9 @@ private Q_SLOTS:
         flushConfig(server->globalConfig());
         QTRY_VERIFY_WITH_TIMEOUT(layout->outputs().size() == 2, 5s);
 
-        Output *out1 = root->primaryOutput();
-        Output *out2 = nullptr;
-        for (Output *candidate : std::as_const(outputManager->outputs())) {
+        LogicalOutput *out1 = root->primaryOutput();
+        LogicalOutput *out2 = nullptr;
+        for (LogicalOutput *candidate : std::as_const(outputManager->outputs())) {
             if (candidate && candidate != out1) {
                 out2 = candidate;
                 break;
@@ -887,13 +883,16 @@ private Q_SLOTS:
         QVERIFY(!groupName.isEmpty());
         QTRY_COMPARE_WITH_TIMEOUT(outputManager->mode(), OutputManager::Mode::Copy, 5s);
 
-        Output *source = outputManager->findOutputByUuid(out1Uuid);
-        Output *mirror = outputManager->findOutputByUuid(out2Uuid);
-        QVERIFY(source && source->isSource() && source->output());
-        QVERIFY(mirror && !mirror->isSource() && mirror->output());
+        LogicalOutput *source = outputManager->findOutputByUuid(out1Uuid);
+        LogicalOutput *mirror = outputManager->findOutputByUuid(out2Uuid);
+        QCOMPARE(mirror, source);
+        QVERIFY(source && source->sourceHead() && source->output());
+        QCOMPARE(source->mirrorHeads().size(), 1);
+        OutputHead *mirrorHead = source->mirrorHeads().first();
+        QVERIFY(mirrorHead && mirrorHead->output());
 
         QVERIFY(layout->outputs().contains(source->output()));
-        QVERIFY(!layout->outputs().contains(mirror->output()));
+        QVERIFY(!layout->outputs().contains(mirrorHead->output()));
         QCOMPARE(root->outputAt(oldMirrorGeo.center()), nullptr);
         QVERIFY(!wlr_output_layout_output_at(layout->handle(),
                                              oldMirrorGeo.center().x(),
@@ -912,8 +911,8 @@ private Q_SLOTS:
         // Dissolving copy mode restores both outputs into m_outputLayout.
         QVERIFY(groupManager->dissolveGroup(groupName));
         QTRY_COMPARE_WITH_TIMEOUT(outputManager->mode(), OutputManager::Mode::Extension, 5s);
-        Output *restoredOut2 = outputManager->findOutputByUuid(out2Uuid);
-        QVERIFY(restoredOut2 && restoredOut2->isSource() && restoredOut2->output());
+        LogicalOutput *restoredOut2 = outputManager->findOutputByUuid(out2Uuid);
+        QVERIFY(restoredOut2 && restoredOut2->sourceHead() && restoredOut2->output());
         QTRY_VERIFY_WITH_TIMEOUT(layout->outputs().contains(restoredOut2->output()), 5s);
     }
 
@@ -943,9 +942,9 @@ private Q_SLOTS:
         QVERIFY(wout3);
         QTRY_COMPARE_WITH_TIMEOUT(outputManager->outputs().size(), 3, 10s);
 
-        Output *out1 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid1));
-        Output *out2 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid2));
-        Output *out3 = outputManager->findOutputByUuid(out3Uuid);
+        LogicalOutput *out1 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid1));
+        LogicalOutput *out2 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid2));
+        LogicalOutput *out3 = outputManager->findOutputByUuid(out3Uuid);
         QVERIFY(out1 && out2 && out3);
         QVERIFY(out1->output() && out2->output() && out3->output());
         QTRY_VERIFY_WITH_TIMEOUT(out1->output()->isEnabled()
@@ -968,17 +967,18 @@ private Q_SLOTS:
         const QString group0 = groupManager->createGroup(out3Uuid, { QString::fromLatin1(kUuid1) });
         QVERIFY(!group0.isEmpty());
         QTRY_COMPARE_WITH_TIMEOUT(outputManager->mode(), OutputManager::Mode::Copy, 5s);
-        Output *source3 = outputManager->findOutputByUuid(out3Uuid);
-        Output *mirror1 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid1));
-        QVERIFY(source3 && source3->isSource());
-        QVERIFY(mirror1 && !mirror1->isSource());
+        LogicalOutput *source3 = outputManager->findOutputByUuid(out3Uuid);
+        LogicalOutput *mirror1 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid1));
+        QCOMPARE(mirror1, source3);
+        QVERIFY(source3 && source3->sourceHead());
+        QCOMPARE(source3->mirrorHeads().size(), 1);
         QCOMPARE(root->primaryOutput(), source3);
         QVERIFY(server->globalConfig()->primaryOutputId().isEmpty());
 
         QVERIFY(groupManager->dissolveGroup(group0));
         QTRY_COMPARE_WITH_TIMEOUT(outputManager->mode(), OutputManager::Mode::Extension, 5s);
-        Output *restored1 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid1));
-        QVERIFY(restored1 && restored1->isSource());
+        LogicalOutput *restored1 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid1));
+        QVERIFY(restored1 && restored1->sourceHead());
         QCOMPARE(root->primaryOutput(), restored1);
         QVERIFY(server->globalConfig()->primaryOutputId().isEmpty());
 
@@ -995,8 +995,9 @@ private Q_SLOTS:
 
         source3 = outputManager->findOutputByUuid(out3Uuid);
         mirror1 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid1));
-        QVERIFY(source3 && source3->isSource());
-        QVERIFY(mirror1 && !mirror1->isSource());
+        QCOMPARE(mirror1, source3);
+        QVERIFY(source3 && source3->sourceHead());
+        QCOMPARE(source3->mirrorHeads().size(), 1);
         QCOMPARE(root->primaryOutput(), source3);
         QCOMPARE(server->globalConfig()->primaryOutputId(), out1Id);
 
@@ -1004,7 +1005,7 @@ private Q_SLOTS:
         QVERIFY(groupManager->dissolveGroup(groupA));
         QTRY_COMPARE_WITH_TIMEOUT(outputManager->mode(), OutputManager::Mode::Extension, 5s);
         restored1 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid1));
-        QVERIFY(restored1 && restored1->isSource());
+        QVERIFY(restored1 && restored1->sourceHead());
         QCOMPARE(root->primaryOutput(), restored1);
         QCOMPARE(server->globalConfig()->primaryOutputId(), out1Id);
 
@@ -1023,9 +1024,9 @@ private Q_SLOTS:
         groupManager->notifyOutputAvailabilityChanged();
         QTRY_VERIFY_WITH_TIMEOUT(
             [&]() {
-                Output *curr1 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid1));
-                Output *curr2 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid2));
-                return curr1 && curr1->isSource() && curr2 && !curr2->isSource();
+                LogicalOutput *curr1 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid1));
+                LogicalOutput *curr2 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid2));
+                return curr1 && curr1->sourceHead() && curr2 == curr1 && curr1->mirrorHeads().size() == 1;
             }(),
             5s);
         QCOMPARE(outputManager->mode(), OutputManager::Mode::Copy);
@@ -1085,10 +1086,10 @@ private Q_SLOTS:
         QVERIFY(wout3 && wout4);
         QTRY_COMPARE_WITH_TIMEOUT(outputManager->outputs().size(), 4, 10s);
 
-        Output *out1 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid1));
-        Output *out2 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid2));
-        Output *out3 = outputManager->findOutputByUuid(out3Uuid);
-        Output *out4 = outputManager->findOutputByUuid(out4Uuid);
+        LogicalOutput *out1 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid1));
+        LogicalOutput *out2 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid2));
+        LogicalOutput *out3 = outputManager->findOutputByUuid(out3Uuid);
+        LogicalOutput *out4 = outputManager->findOutputByUuid(out4Uuid);
         QVERIFY(out1 && out2 && out3 && out4);
         QTRY_VERIFY_WITH_TIMEOUT(out1->output() && out1->output()->isEnabled()
                                      && out2->output() && out2->output()->isEnabled()
@@ -1118,12 +1119,11 @@ private Q_SLOTS:
         groupManager->notifyOutputAvailabilityChanged();
         QTRY_VERIFY_WITH_TIMEOUT(
             [&]() {
-                Output *c1 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid1));
-                Output *c3 = outputManager->findOutputByUuid(out3Uuid);
-                Output *c4 = outputManager->findOutputByUuid(out4Uuid);
-                return c4 && c4->isSource()
-                    && c1 && !c1->isSource() && c1->proxyOutput() == c4
-                    && c3 && !c3->isSource() && c3->proxyOutput() == c4;
+                LogicalOutput *c1 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid1));
+                LogicalOutput *c3 = outputManager->findOutputByUuid(out3Uuid);
+                LogicalOutput *c4 = outputManager->findOutputByUuid(out4Uuid);
+                return c4 && c4->sourceHead()
+                    && c1 == c4 && c3 == c4 && c4->mirrorHeads().size() == 2;
             }(),
             5s);
         QCOMPARE(root->primaryOutput(), outputManager->findOutputByUuid(out4Uuid));
@@ -1133,14 +1133,14 @@ private Q_SLOTS:
         // source out3 (never unrelated out2), keeping config on out1Id.
         out4 = outputManager->findOutputByUuid(out4Uuid);
         QVERIFY(out4 && out4->output());
-        out4->deactivate();
+        QVERIFY(out4->sourceHead()->disable());
         groupManager->notifyOutputAvailabilityChanged();
         QTRY_VERIFY_WITH_TIMEOUT(
             [&]() {
-                Output *c1 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid1));
-                Output *c3 = outputManager->findOutputByUuid(out3Uuid);
-                return c3 && c3->isSource()
-                    && c1 && !c1->isSource() && c1->proxyOutput() == c3;
+                LogicalOutput *c1 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid1));
+                LogicalOutput *c3 = outputManager->findOutputByUuid(out3Uuid);
+                return c3 && c3->sourceHead()
+                    && c1 == c3 && c3->mirrorHeads().size() == 1;
             }(),
             5s);
         QCOMPARE(root->primaryOutput(), outputManager->findOutputByUuid(out3Uuid));
@@ -1150,17 +1150,16 @@ private Q_SLOTS:
         // runtime primary follows back to out4.
         out4 = outputManager->findOutputByUuid(out4Uuid);
         QVERIFY(out4 && out4->output());
-        out4->activate();
+        out4->enable();
         QTRY_VERIFY_WITH_TIMEOUT(out4->output()->isEnabled(), 5s);
         groupManager->notifyOutputAvailabilityChanged();
         QTRY_VERIFY_WITH_TIMEOUT(
             [&]() {
-                Output *c1 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid1));
-                Output *c3 = outputManager->findOutputByUuid(out3Uuid);
-                Output *c4 = outputManager->findOutputByUuid(out4Uuid);
-                return c4 && c4->isSource()
-                    && c1 && !c1->isSource() && c1->proxyOutput() == c4
-                    && c3 && !c3->isSource() && c3->proxyOutput() == c4;
+                LogicalOutput *c1 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid1));
+                LogicalOutput *c3 = outputManager->findOutputByUuid(out3Uuid);
+                LogicalOutput *c4 = outputManager->findOutputByUuid(out4Uuid);
+                return c4 && c4->sourceHead()
+                    && c1 == c4 && c3 == c4 && c4->mirrorHeads().size() == 2;
             }(),
             5s);
         QCOMPARE(root->primaryOutput(), outputManager->findOutputByUuid(out4Uuid));
@@ -1174,10 +1173,10 @@ private Q_SLOTS:
         QTRY_COMPARE_WITH_TIMEOUT(outputManager->outputs().size(), 3, 10s);
         QTRY_VERIFY_WITH_TIMEOUT(
             [&]() {
-                Output *c1 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid1));
-                Output *c3 = outputManager->findOutputByUuid(out3Uuid);
-                return c3 && c3->isSource()
-                    && c1 && !c1->isSource() && c1->proxyOutput() == c3;
+                LogicalOutput *c1 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid1));
+                LogicalOutput *c3 = outputManager->findOutputByUuid(out3Uuid);
+                return c3 && c3->sourceHead()
+                    && c1 == c3 && c3->mirrorHeads().size() == 1;
             }(),
             5s);
         QCOMPARE(root->primaryOutput(), outputManager->findOutputByUuid(out3Uuid));
@@ -1190,10 +1189,158 @@ private Q_SLOTS:
         wout3 = nullptr;
         QTRY_COMPARE_WITH_TIMEOUT(outputManager->outputs().size(), 2, 10s);
         QTRY_COMPARE_WITH_TIMEOUT(outputManager->mode(), OutputManager::Mode::Extension, 5s);
-        Output *restored1 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid1));
-        QVERIFY(restored1 && restored1->isSource());
+        LogicalOutput *restored1 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid1));
+        QVERIFY(restored1 && restored1->sourceHead());
         QCOMPARE(root->primaryOutput(), restored1);
         QCOMPARE(server->globalConfig()->primaryOutputId(), out1Id);
+    }
+
+    void singleOutputTopologyNormalizedAndRestored()
+    {
+        auto *server = WaylandServer::instance();
+        auto *outputManager = server->outputHardware();
+        auto *root = server->rootSurfaceContainer();
+        auto *layout = root ? root->outputLayout() : nullptr;
+        auto *configManager = DConfigManager::instance();
+        auto *groupManager = find_server_interface<OutputGroupManagerInterfaceV1>(server);
+        QVERIFY(server && outputManager && root && layout && configManager && groupManager);
+
+        for (const auto &group : groupManager->effectiveGroups())
+            groupManager->dissolveGroup(group.name);
+        QTRY_COMPARE_WITH_TIMEOUT(outputManager->mode(), OutputManager::Mode::Extension, 5s);
+        server->globalConfig()->setSingleOutputId(QString());
+        server->globalConfig()->setPrimaryOutputId(QString());
+        flushConfig(server->globalConfig());
+
+        // Disable and remove the baseline outputs so the layout contains only
+        // the two saved outputs under test.
+        for (LogicalOutput *base : std::as_const(outputManager->outputs())) {
+            if (!base || !base->output())
+                continue;
+            QVERIFY(base->sourceHead()->disable());
+            if (layout->outputs().contains(base->output()))
+                layout->remove(base->output());
+        }
+        QCOMPARE(layout->outputs().size(), 0);
+
+        const QString topId = QStringLiteral("StartupNormSN-TOP");
+        const QString botId = QStringLiteral("StartupNormSN-BOT");
+        const QString topUuid = QStringLiteral("00000000-0000-0000-0000-000000000201");
+        const QString botUuid = QStringLiteral("00000000-0000-0000-0000-000000000202");
+
+        auto *cfgTop = configManager->outputConfig(topId);
+        auto *cfgBot = configManager->outputConfig(botId);
+        QVERIFY(waitForConfigReady(cfgTop) && waitForConfigReady(cfgBot));
+
+        cfgTop->setUuid(topUuid);
+        cfgTop->setWidth(1920);
+        cfgTop->setHeight(1080);
+        cfgTop->setRefresh(60000);
+        cfgTop->setScale(1.0);
+        cfgTop->setTransform(WL_OUTPUT_TRANSFORM_NORMAL);
+        cfgTop->setX(0);
+        cfgTop->setY(0);
+
+        cfgBot->setUuid(botUuid);
+        cfgBot->setWidth(1920);
+        cfgBot->setHeight(1080);
+        cfgBot->setRefresh(60000);
+        cfgBot->setScale(1.0);
+        cfgBot->setTransform(WL_OUTPUT_TRANSFORM_NORMAL);
+        cfgBot->setX(0);
+        cfgBot->setY(1080);
+        flushConfig(cfgTop);
+        flushConfig(cfgBot);
+
+        WOutput *wtop = addHeadlessOutputWithIdentity("StartupNorm", "SN-TOP", 1920, 1080);
+        WOutput *wbot = addHeadlessOutputWithIdentity("StartupNorm", "SN-BOT", 1920, 1080);
+        QVERIFY(wtop && wbot);
+
+        LogicalOutput *top = outputManager->outputFor(wtop);
+        LogicalOutput *bot = outputManager->outputFor(wbot);
+        QVERIFY(top && bot);
+        QCOMPARE(layout->outputs().size(), 2);
+        QCOMPARE(top->geometry().topLeft(), QPointF(0, 0));
+        QCOMPARE(bot->geometry().topLeft(), QPointF(0, 1080));
+
+        // 1. Unplug top: sole remaining bot must sit at (0, 0) while keeping its
+        // persisted multi-screen (0, 1080) coordinate intact.
+        m_extraWOutputs.removeOne(wtop);
+        wlr_output_destroy(wtop->handle());
+        wtop = nullptr;
+        QTRY_COMPARE_WITH_TIMEOUT(layout->outputs().size(), 1, 5s);
+        QCOMPARE(bot->geometry().topLeft(), QPointF(0, 0));
+        QCOMPARE(cfgBot->x(), 0LL);
+        QCOMPARE(cfgBot->y(), 1080LL);
+
+        // 2. Plugging and unplugging an unsaved temporary output must not drift
+        // bot away from (0, 0) or overwrite its saved position.
+        WOutput *wtmp = addHeadlessOutputWithIdentity("StartupNorm", "SN-TMP", 1920, 1080);
+        QVERIFY(wtmp);
+        QTRY_COMPARE_WITH_TIMEOUT(layout->outputs().size(), 2, 5s);
+        QCOMPARE(bot->geometry().topLeft(), QPointF(0, 0));
+        m_extraWOutputs.removeOne(wtmp);
+        wlr_output_destroy(wtmp->handle());
+        wtmp = nullptr;
+        QTRY_COMPARE_WITH_TIMEOUT(layout->outputs().size(), 1, 5s);
+        QCOMPARE(bot->geometry().topLeft(), QPointF(0, 0));
+        QCOMPARE(cfgBot->x(), 0LL);
+        QCOMPARE(cfgBot->y(), 1080LL);
+
+        // 3. Re-plug top: multi-screen (0, 0) / (0, 1080) layout is restored.
+        wtop = addHeadlessOutputWithIdentity("StartupNorm", "SN-TOP", 1920, 1080);
+        QVERIFY(wtop);
+        top = outputManager->outputFor(wtop);
+        QVERIFY(top);
+        QCOMPARE(layout->outputs().size(), 2);
+        QCOMPARE(top->geometry().topLeft(), QPointF(0, 0));
+        QCOMPARE(bot->geometry().topLeft(), QPointF(0, 1080));
+
+        // 4. Copy mode with bot as source and top as mirror normalizes bot to
+        // (0, 0); dissolving restores (0, 0) and (0, 1080).
+        const QString groupName = groupManager->createGroup(botUuid, { topUuid });
+        QVERIFY(!groupName.isEmpty());
+        QTRY_COMPARE_WITH_TIMEOUT(outputManager->mode(), OutputManager::Mode::Copy, 5s);
+        bot = outputManager->findOutputByUuid(botUuid);
+        QVERIFY(bot && bot->sourceHead());
+        QCOMPARE(layout->outputs().size(), 1);
+        QCOMPARE(bot->geometry().topLeft(), QPointF(0, 0));
+        QCOMPARE(cfgBot->y(), 1080LL);
+
+        QVERIFY(groupManager->dissolveGroup(groupName));
+        QTRY_COMPARE_WITH_TIMEOUT(outputManager->mode(), OutputManager::Mode::Extension, 5s);
+        QTRY_COMPARE_WITH_TIMEOUT(layout->outputs().size(), 2, 5s);
+        top = outputManager->findOutputByUuid(topUuid);
+        bot = outputManager->findOutputByUuid(botUuid);
+        QVERIFY(top && top->sourceHead() && bot && bot->sourceHead());
+        QCOMPARE(top->geometry().topLeft(), QPointF(0, 0));
+        QCOMPARE(bot->geometry().topLeft(), QPointF(0, 1080));
+
+        // 5. Configured single-output mode targeting bot: unplugging and
+        // re-plugging bot disables top and normalizes bot to (0, 0) while
+        // preserving cfgBot->y() == 1080.
+        server->globalConfig()->setSingleOutputId(botId);
+        flushConfig(server->globalConfig());
+        m_extraWOutputs.removeOne(wbot);
+        wlr_output_destroy(wbot->handle());
+        wbot = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(!outputManager->findOutputByUuid(botUuid), 5s);
+
+        wbot = addHeadlessOutputWithIdentity("StartupNorm", "SN-BOT", 1920, 1080);
+        QVERIFY(wbot);
+        bot = outputManager->outputFor(wbot);
+        top = outputManager->findOutputByUuid(topUuid);
+        QVERIFY(bot && bot->output() && top && top->output());
+        QTRY_COMPARE_WITH_TIMEOUT(layout->outputs().size(), 1, 5s);
+        QVERIFY(bot->output()->isEnabled());
+        QVERIFY(!top->output()->isEnabled());
+        QVERIFY(!layout->outputs().contains(top->output()));
+        QCOMPARE(bot->geometry().topLeft(), QPointF(0, 0));
+        QCOMPARE(cfgBot->x(), 0LL);
+        QCOMPARE(cfgBot->y(), 1080LL);
+
+        server->globalConfig()->setSingleOutputId(QString());
+        flushConfig(server->globalConfig());
     }
 
 private:

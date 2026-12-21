@@ -11,7 +11,7 @@
 class ShortcutController;
 class ShortcutManagerV3;
 class ShortcutRunner;
-class Output;
+class LogicalOutput;
 class Workspace;
 class QmlEngine;
 class WaylandServer;
@@ -31,7 +31,7 @@ public:
     void setInputFilter(CompositorInputFilter *filter);
     void setShortcutController(ShortcutController *controller, ShortcutManagerV3 *protocol);
     QQuickItem *taskSwitcher() const;
-    QQuickItem *ensureTaskSwitcher(Output *output);
+    QQuickItem *ensureTaskSwitcher(LogicalOutput *output);
 
 public Q_SLOTS:
     void close();

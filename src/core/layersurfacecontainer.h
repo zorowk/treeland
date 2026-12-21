@@ -15,15 +15,15 @@ class OutputLayerSurfaceContainer : public SurfaceContainer
 {
     Q_OBJECT
 public:
-    explicit OutputLayerSurfaceContainer(Output *output, LayerSurfaceContainer *parent);
+    explicit OutputLayerSurfaceContainer(LogicalOutput *output, LayerSurfaceContainer *parent);
 
-    Output *output() const;
+    LogicalOutput *output() const;
 
     void addSurface(SurfaceWrapper *surface) override;
     void removeSurface(SurfaceWrapper *surface) override;
 
 private:
-    Output *m_output;
+    LogicalOutput *m_output;
 };
 
 WAYLIB_SERVER_BEGIN_NAMESPACE
@@ -36,9 +36,9 @@ class LayerSurfaceContainer : public SurfaceContainer
 public:
     explicit LayerSurfaceContainer(SurfaceContainer *parent);
 
-    void addOutput(Output *output) override;
-    void removeOutput(Output *output) override;
-    OutputLayerSurfaceContainer *getSurfaceContainer(const Output *output) const;
+    void addOutput(LogicalOutput *output) override;
+    void removeOutput(LogicalOutput *output) override;
+    OutputLayerSurfaceContainer *getSurfaceContainer(const LogicalOutput *output) const;
     OutputLayerSurfaceContainer *getSurfaceContainer(const WOutput *output) const;
 
     void addSurface(SurfaceWrapper *surface) override;

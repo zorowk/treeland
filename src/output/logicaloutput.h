@@ -3,7 +3,7 @@
 #pragma once
 
 #include "surface/surfacecontainer.h"
-#include "backlight.h"
+#include "output/outputhead.h"
 
 #include <wglobal.h>
 #include <woutput.h>
@@ -13,8 +13,11 @@
 #include <QJSValue>
 #include <QMargins>
 #include <QObject>
+#include <QPointF>
+#include <QQuickItem>
 #include <QQmlComponent>
 #include <QSet>
+#include <QPointer>
 #include <QString>
 
 #include <optional>
@@ -40,25 +43,19 @@ class SurfaceWrapper;
 class OutputConfig;
 class RootSurfaceContainer;
 
-class Output : public SurfaceListModel
+class LogicalOutput : public SurfaceListModel
 {
     Q_OBJECT
     QML_ANONYMOUS
     Q_PROPERTY(QMargins exclusiveZone READ exclusiveZone NOTIFY exclusiveZoneChanged FINAL)
     Q_PROPERTY(QRectF validRect READ validRect NOTIFY exclusiveZoneChanged FINAL)
-    Q_PROPERTY(WOutputItem* outputItem MEMBER m_item CONSTANT)
+    Q_PROPERTY(WOutputItem* outputItem READ outputItem NOTIFY sourceHeadChanged)
     Q_PROPERTY(SurfaceListModel* minimizedSurfaces READ minimizedSurfaces NOTIFY minimizedSurfacesChanged FINAL)
-    Q_PROPERTY(WOutputViewport* screenViewport MEMBER m_outputViewport CONSTANT)
+    Q_PROPERTY(WOutputViewport* screenViewport READ screenViewport NOTIFY sourceHeadChanged)
     Q_PROPERTY(OutputConfig* config READ config NOTIFY configChanged FINAL)
-    Q_PROPERTY(bool source READ isSource CONSTANT FINAL)
+    Q_PROPERTY(OutputHead* head READ head NOTIFY sourceHeadChanged FINAL)
 
 public:
-    enum class Type
-    {
-        Source,
-        Mirror
-    };
-
     enum class ArrangeReason
     {
         InitialPlacement,
@@ -80,56 +77,27 @@ public:
                      // unknown reason; settings remain unchanged
     };
 
-    static Output *create(WOutput *output, QQmlEngine *engine, QObject *parent = nullptr);
-    static Output *createCopy(WOutput *output,
-                              Output *proxy,
-                              QQmlEngine *engine,
-                              QObject *parent = nullptr);
+    static LogicalOutput *create(OutputHead *head, QObject *parent = nullptr);
     static QString getOutputId(wlr_output *output);
     QString getOutputId();
 
-    explicit Output(WOutput *output, QObject *parent = nullptr);
-    // Bind the QML item created for this output. Called once, right after the
-    // item exists and before anything else touches the output.
-    void setOutputItem(WOutputItem *item);
-    ~Output() override;
+    explicit LogicalOutput(QObject *parent = nullptr);
+    ~LogicalOutput() override;
 
-    bool isSource() const;
-
-    // The two states this class publishes about the output it wraps. They are
-    // kept apart on purpose: DPMS and single-output display both switch the
-    // native output off, but only the latter takes the output out of the desktop.
-    //
-    //  isActive(): treeland considers this output part of the desktop. It is in
-    //              the layout, publishes a wl_output and takes part in workspace
-    //              geometry and copy-mode groups. Only OutputManager drives it,
-    //              through activate()/deactivate().
-    //  isEnabled(): plain forward of the native wlr_output enabled flag, never
-    //              cached, so it cannot drift from the hardware.
-    //
-    // Invariants:
-    //  - both are false once output() is null (see invalidate());
-    //  - !isActive() implies !isEnabled();
-    //  - isActive() && !isEnabled() is exactly "switched off by DPMS", the one
-    //    state that must not be read as "disabled by the user".
+    // Physical heads attached to this logical output. Extension outputs have one
+    // source head; mirror mode adds mirror heads that present the same logical
+    // output instead of creating another LogicalOutput.
+    QList<OutputHead *> heads() const;
+    QList<OutputHead *> mirrorHeads() const;
+    OutputHead *sourceHead() const;
     bool isActive() const;
-    bool isEnabled() const;
-
-    // Bring the output into the desktop (active, powered on when the backend left
-    // it off) or take it out of the desktop and power it off. Named instead of
-    // setActive(bool) so a call site says which direction it means. The policy of
-    // when to call them lives in OutputManager; outside of it they exist for the
-    // code that has to bring a known-off output up (the startup tests).
-    void activate();
-    void deactivate();
-
-    // Power-only transition: commits the native enable flag and nothing else.
-    // The single entry point for DPMS, because DPMS is a power operation and must
-    // never move the output in or out of the desktop. isActive() is untouched, so
-    // an output switched off this way stays in the layout, keeps its wl_output and
-    // is simply dark: isActive() && !isEnabled() is exactly that state.
-    // No-op when the flag already has the requested value; false on commit failure.
-    bool setPoweredOn(bool on);
+    std::optional<QPoint> basePosition() const { return m_basePosition; }
+    void setBasePosition(QPoint position) { m_basePosition = position; }
+    void attachHead(OutputHead *head, bool asSource = false);
+    bool setSourceHead(OutputHead *head);
+    OutputHead *detachHead(OutputHead *head);
+    // The head whose geometry defines this logical output (the source head).
+    OutputHead *head() const;
 
     void addSurface(SurfaceWrapper *surface) override;
     void removeSurface(SurfaceWrapper *surface) override;
@@ -163,19 +131,6 @@ public:
     // wlr_output_state. Viewport size is the unrotated mode. Item size is the
     // logical size after transform and scale.
     void applyGeometry(const QSize &modePixels, WOutput::Transform transform, qreal scale);
-    // Request a rotation of this output. The output QML registers a handler
-    // (rotationOutputHandler) that animates the viewport and commits the
-    // transform at its halfway point; without a handler the rotation is
-    // applied immediately.
-    Q_INVOKABLE void rotationOutput(WOutput::Transform transform);
-    // QML only: called by the rotation animation at its halfway point. C++
-    // callers must use rotationOutput() instead, so the visual and the state
-    // stay in sync. (QML cannot invoke a private Q_INVOKABLE.)
-    Q_INVOKABLE bool setTransform(WOutput::Transform transform);
-    Q_PROPERTY(QJSValue rotationOutputHandler READ rotationOutputHandler
-                   WRITE setRotationOutputHandler NOTIFY rotationOutputHandlerChanged)
-    QJSValue rotationOutputHandler() const;
-    void setRotationOutputHandler(const QJSValue &handler);
     // Resync item/viewport from the pending output state, falling back to the
     // committed mode/orientation/scale for fields that are not staged.
     // rotateViewport is false only for the animated rotation, which owns the
@@ -186,15 +141,13 @@ public:
 
     OutputConfig* config() const;
     QString uuid() const;
-    Output *proxyOutput() const;
-
     void adjustToOutputBounds(QPointF &pos,
                               const QRectF &normalGeo,
                               const QRectF &outputRect) const;
 
 Q_SIGNALS:
     void activeChanged();
-    void rotationOutputHandlerChanged();
+    void sourceHeadChanged();
     void configChanged();
     void exclusiveZoneChanged();
     void minimizedSurfacesChanged();
@@ -203,25 +156,20 @@ Q_SIGNALS:
     void colorTemperatureChanged();
 
 public Q_SLOTS:
+    void enable();
     void updateOutputHardwareLayers();
     void setOutputColor(qreal brightness,
                         uint32_t colorTemperature,
                         std::function<void(CommitColorResult)> resultCallback = nullptr);
 
 private:
+    void initializeHeadPresentation(OutputHead *head);
+
     friend class SurfaceWrapper;
     friend class SessionOutput;
-    // Only the manager owns the desktop policy of an output, so it is the only
-    // one allowed to take the state-only transition below.
-    friend class OutputManager;
     // validGeometryForSurface(): moving surfaces to this output has to record the
     // same work area the arrange that follows will compare against.
     friend class RootSurfaceContainer;
-
-    // State-only transition, for the paths whose hardware commit lands later (a
-    // wlr-output-management apply answers its client in handleOutputCommit()).
-    // Private on purpose: a second writer of the desktop state would desync it.
-    void setActive(bool active);
 
     QMargins compositorExclusiveZone() const;
     QRectF validGeometryForSurface(SurfaceWrapper *surface) const;
@@ -278,33 +226,23 @@ private:
     void moveSurfaceWithTitlebarClamp(SurfaceWrapper *surface,
                                       const QPointF &pos,
                                       const QSizeF &windowSize = QSizeF());
-    qreal preferredScaleFactor() const;
-    // Rotate the QML viewport to match an output transform. The buffer is
-    // rotated at scanout, so the viewport carries the opposing rotation.
-    void setViewportRotation(WOutput::Transform transform);
 
     std::optional<QPointF> calculateBasePosition(SurfaceWrapper *surface, const QPointF &dPos) const;
     void unconstrainPopupSurface(SurfaceWrapper *surface);
     void handleLayerShellPopup(SurfaceWrapper *surface, const QRectF &normalGeo);
     void handleRegularPopup(SurfaceWrapper *surface, const QRectF &normalGeo, WOutputItem *targetOutput);
     void clearPopupCache(SurfaceWrapper *surface);
+    void handleHeadGeometryApplied(const QSize &previousItemSize);
 
-    QJSValue m_rotationOutputHandler;
-    Type m_type;
-    WOutputItem *m_item = nullptr;
-    Output *m_proxy = nullptr;
     QPointer<QQuickItem> m_debugMenuBar;
-    WOutputViewport *m_outputViewport = nullptr;
+    QList<OutputHead *> m_heads;
+    // Stable across representative changes, including temporary promotion.
+    std::optional<QPoint> m_basePosition;
+    QPointer<OutputHead> m_sourceHead;
 
     QMargins m_exclusiveZone;
 
-    QList<WOutputLayer *> m_hardwareLayersOfSourceOutput;
-
     QMap<SurfaceWrapper*, QPair<QPointF, QRectF>> m_positionCache;
-    // Mode and transform of the last applyGeometry() call, i.e. the content
-    // mapping that is currently applied or queued.
-    QSize m_lastAppliedModePixels;
-    WOutput::Transform m_lastAppliedTransform = WOutput::Transform::Normal;
     // The same mapping as it was when the last arrangeAllSurfaces() laid the
     // surfaces out, plus the item geometry that arrange saw. Together they let an
     // arrange tell from its own inputs whether the work area the restore rects are
@@ -318,16 +256,5 @@ private:
     // Surfaces that already got their initial placement on this output.
     QSet<SurfaceWrapper *> m_initialPlacementDone;
 
-    std::unique_ptr<Backlight> m_backlight = nullptr;
-    OutputConfig *m_config;
     bool m_invalidated = false;
-    // Desktop membership, as opposed to the hardware power state that
-    // isEnabled() forwards. Diverges from the native flag only while an active
-    // output is switched off by DPMS.
-    bool m_active = false;
-    // Values last applied to the hardware, as opposed to config() which holds
-    // the persisted value that still has to be restored on start and hotplug.
-    // The negative / zero defaults mean "never applied".
-    qreal m_appliedBrightness = -1;
-    uint32_t m_appliedColorTemperature = 0;
 };

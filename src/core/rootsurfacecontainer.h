@@ -10,7 +10,7 @@
 
 Q_MOC_INCLUDE(<wcursor.h>)
 Q_MOC_INCLUDE(<woutputlayout.h>)
-Q_MOC_INCLUDE("output/output.h")
+Q_MOC_INCLUDE("output/logicaloutput.h")
 
 WAYLIB_SERVER_BEGIN_NAMESPACE
 class WSurface;
@@ -24,9 +24,9 @@ WAYLIB_SERVER_END_NAMESPACE
 
 WAYLIB_SERVER_USE_NAMESPACE
 
-class Output;
+class LogicalOutput;
 
-class OutputListModel : public ObjectListModel<Output>
+class OutputListModel : public ObjectListModel<LogicalOutput>
 {
     Q_OBJECT
     QML_ANONYMOUS
@@ -40,7 +40,7 @@ class RootSurfaceContainer : public SurfaceContainer
     Q_OBJECT
     Q_PROPERTY(WAYLIB_SERVER_NAMESPACE::WOutputLayout *outputLayout READ outputLayout CONSTANT FINAL)
     Q_PROPERTY(WAYLIB_SERVER_NAMESPACE::WCursor *cursor READ cursor CONSTANT FINAL)
-    Q_PROPERTY(Output *primaryOutput READ primaryOutput WRITE setPrimaryOutput NOTIFY primaryOutputChanged FINAL)
+    Q_PROPERTY(LogicalOutput *primaryOutput READ primaryOutput WRITE setPrimaryOutput NOTIFY primaryOutputChanged FINAL)
     Q_PROPERTY(OutputListModel* outputModel READ outputModel CONSTANT FINAL)
 
 public:
@@ -93,17 +93,18 @@ public:
     WOutputLayout *outputLayout() const;
     WCursor *cursor() const;
 
-    Output *cursorOutput() const;
-    Output *outputAt(const QPointF &pos) const;
-    Output *outputForPopup(SurfaceWrapper *surface) const;
-    void updateEdgeTilePreview(SurfaceWrapper::TileMode mode, Output *out, WSeat *seat = nullptr);
-    Output *primaryOutput() const;
-    void setPrimaryOutput(Output *output);
-    const QList<Output *> &outputs() const;
+    LogicalOutput *cursorOutput() const;
+    LogicalOutput *outputAt(const QPointF &pos) const;
+    LogicalOutput *outputForPopup(SurfaceWrapper *surface) const;
+    void updateEdgeTilePreview(SurfaceWrapper::TileMode mode, LogicalOutput *out, WSeat *seat = nullptr);
+    LogicalOutput *primaryOutput() const;
+    void setPrimaryOutput(LogicalOutput *output);
+    const QList<LogicalOutput *> &outputs() const;
 
-    void addOutput(Output *output) override;
-    void addOutput(Output *output, bool addToLayout);
-    void removeOutput(Output *output) override;
+    void addOutput(LogicalOutput *output) override;
+    void addOutput(LogicalOutput *output, bool addToLayout);
+    void removeOutput(LogicalOutput *output) override;
+    void refreshOutput(LogicalOutput *output);
 
     // TODO(Lyn): These global move/resize interfaces should eventually be moved into the Seat
     //       object (or SeatSurfaceManager), since move/resize state is inherently per-seat.
@@ -115,10 +116,10 @@ public:
     bool isSurfaceInMoveResize(const SurfaceWrapper *surface) const;
 
     OutputListModel *outputModel() const;
-    bool isActiveLayoutOutput(const Output *output) const;
+    bool isActiveLayoutOutput(const LogicalOutput *output) const;
     void moveSurfacesToOutput(const QList<SurfaceWrapper *> &surfaces,
-                              Output *targetOutput,
-                              Output *sourceOutput = nullptr);
+                              LogicalOutput *targetOutput,
+                              LogicalOutput *sourceOutput = nullptr);
     void ensureSurfaceNormalPositionValid(SurfaceWrapper *surface);
 
 public Q_SLOTS:
@@ -128,7 +129,7 @@ public Q_SLOTS:
 
 Q_SIGNALS:
     void primaryOutputChanged();
-    void cursorOutputChanged(Output *output);
+    void cursorOutputChanged(LogicalOutput *output);
     void moveResizeFinised(SurfaceWrapper *surface);
 
 private:
@@ -150,7 +151,7 @@ private:
     void updateCursorOutput();
     // `reason` names the trigger and is reported by treeland-debug: GeometryChanged
     // and AddOutput are the shapes that empty the list, EnabledChanged is the one
-    // that refills it (it is triggered by Output::activeChanged; the label keeps
+    // that refills it (it is triggered by LogicalOutput::activeChanged; the label keeps
     // its historical name because it is part of the debug output).
     void updateSurfaceOutputs(SurfaceWrapper *surface, SurfaceWrapper::OutputsUpdateReason reason);
     // Recomputes the outputs of every window after an output joined the desktop: a
@@ -166,8 +167,8 @@ private:
     WOutputLayout *m_outputLayout = nullptr;
     std::unique_ptr<WAYLIB_SERVER_NAMESPACE::WListenerOwner> m_outputLayoutListenerOwner;
     OutputListModel *m_outputModel = nullptr;
-    QPointer<Output> m_primaryOutput;
-    QPointer<Output> m_cursorOutput;
+    QPointer<LogicalOutput> m_primaryOutput;
+    QPointer<LogicalOutput> m_cursorOutput;
     WCursor *m_cursor = nullptr;
     bool m_cursorPlaced = false;
     WSurfaceItem *m_dragSurfaceItem = nullptr;

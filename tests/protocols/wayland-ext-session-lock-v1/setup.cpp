@@ -5,7 +5,7 @@
 #include "core/waylandserver.h"
 #include "core/rootsurfacecontainer.h"
 #include "core/shellhandler.h"
-#include "output/output.h"
+#include "output/logicaloutput.h"
 #include "surface/surfacecontainer.h"
 #include "surface/surfacewrapper.h"
 
@@ -42,7 +42,7 @@ SurfaceWrapper *lockWrapper()
 
 // The output the client put its surfaces on: the lock surface's output once it
 // exists, otherwise the panel's. Both come from the same wl_output.
-Output *testOutput()
+LogicalOutput *testOutput()
 {
     if (auto *wrapper = lockWrapper(); wrapper && wrapper->ownsOutput())
         return wrapper->ownsOutput();

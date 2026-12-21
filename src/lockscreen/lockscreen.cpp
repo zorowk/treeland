@@ -4,7 +4,7 @@
 #include "lockscreen.h"
 
 #include "interfaces/lockscreeninterface.h"
-#include "output/output.h"
+#include "output/logicaloutput.h"
 #include "core/waylandserver.h"
 #include "utils/cmdline.h"
 #include "common/treelandlogging.h"
@@ -116,25 +116,47 @@ void LockScreen::switchUser()
     Q_EMIT m_greeterProxy->switchUser();
 }
 
-void LockScreen::addOutput(Output *output)
+void LockScreen::bindOutputItem(LogicalOutput *output)
 {
-    qCDebug(lcTlShell) << "Adding output to lock screen:" << output;
-
-    // Mirror outputs render a copy of their source screen and must not build
-    // a greeter: a mirror is not in the layout, so it would land at (0,0).
-    if (!output->isSource()) {
-        return;
-    }
-
-    SurfaceContainer::addOutput(output);
     auto outputItem = output->outputItem();
+    if (!outputItem)
+        return;
     connect(outputItem, &WOutputItem::geometryChanged, this, &LockScreen::repositionLoginView);
 
 #if EXT_SESSION_LOCK_V1
     connect(outputItem, &WOutputItem::geometryChanged, this, &LockScreen::onOutputGeometryChanged);
     const auto &[_, ok] = m_lockSurfaces.emplace(outputItem, nullptr);
     Q_ASSERT(ok);
+    connect(outputItem, &QObject::destroyed, this, [this, outputItem] {
+        m_lockSurfaces.erase(outputItem);
+        m_fallbackItems.erase(outputItem);
+    });
+    if (m_sessionLock)
+        createFallbackItem(outputItem);
 #endif
+}
+
+void LockScreen::onSourceHeadChanged()
+{
+    auto *output = qobject_cast<LogicalOutput *>(sender());
+    if (!output)
+        return;
+    bindOutputItem(output);
+    auto it = m_components.find(output);
+    if (it != m_components.end()) {
+        it->second->setProperty("output", QVariant::fromValue(output->output()));
+        it->second->setProperty("outputItem", QVariant::fromValue(output->outputItem()));
+    }
+    repositionLoginView();
+}
+
+void LockScreen::addOutput(LogicalOutput *output)
+{
+    qCDebug(lcTlShell) << "Adding output to lock screen:" << output;
+
+    SurfaceContainer::addOutput(output);
+    connect(output, &LogicalOutput::sourceHeadChanged, this, &LockScreen::onSourceHeadChanged);
+    bindOutputItem(output);
 
     if (!m_impl) {
         return;
@@ -163,26 +185,19 @@ bool LockScreen::isLocked() const
     return isVisible();
 }
 
-void LockScreen::removeOutput(Output *output)
+void LockScreen::removeOutput(LogicalOutput *output)
 {
     qCDebug(lcTlShell) << "Removing output from lock screen:" << output;
 
     SurfaceContainer::removeOutput(output);
-    auto outputItem = output->outputItem();
-    disconnect(outputItem, &WOutputItem::geometryChanged, this, &LockScreen::repositionLoginView);
-
+    disconnect(output, &LogicalOutput::sourceHeadChanged, this, &LockScreen::onSourceHeadChanged);
+    if (auto *item = output->outputItem()) {
+        disconnect(item, nullptr, this, nullptr);
 #if EXT_SESSION_LOCK_V1
-    disconnect(outputItem,
-               &WOutputItem::geometryChanged,
-               this,
-               &LockScreen::onOutputGeometryChanged);
-    m_lockSurfaces.erase(outputItem);
-    m_fallbackItems.erase(outputItem);
-
-    if (!m_impl) {
-        return;
-    }
+        m_lockSurfaces.erase(item);
+        m_fallbackItems.erase(item);
 #endif
+    }
     const bool removedLastGreeter = m_components.erase(output) != 0 && m_components.empty();
     repositionLoginView();
     // The greeter that was fading out is gone: nothing will report the end of
@@ -257,7 +272,7 @@ void LockScreen::destroyLoginView()
     m_loginView = nullptr;
 }
 
-Output *LockScreen::followerOutput() const
+LogicalOutput *LockScreen::followerOutput() const
 {
     auto *root = rootContainer();
     if (auto *out = root->cursorOutput()) {
@@ -279,7 +294,7 @@ void LockScreen::repositionLoginView()
         return;
     }
 
-    if (!out) {
+    if (!out || !out->outputItem()) {
         return;
     }
 
@@ -368,12 +383,13 @@ void LockScreen::onLockSurfaceRemoved(WSessionLockSurface *surface)
 
     auto outputItem = output->outputItem();
 
-    if (m_lockSurfaces[outputItem]) {
+    const auto it = m_lockSurfaces.find(outputItem);
+    if (it != m_lockSurfaces.end() && it->second.get() == surface) {
         if (isLocked()) {
             // display a solid color for output
             createFallbackItem(outputItem);
         }
-        m_lockSurfaces[outputItem].reset();
+        it->second.reset();
     }
 }
 

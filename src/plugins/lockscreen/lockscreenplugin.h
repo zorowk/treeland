@@ -37,7 +37,7 @@ public:
     }
 
     QQuickItem *createLockView(QQuickItem *parent) override;
-    QQuickItem *createLockScreen(Output *output, QQuickItem *parent) override;
+    QQuickItem *createLockScreen(LogicalOutput *output, QQuickItem *parent) override;
 
 private:
     TreelandProxyInterface *m_proxy;

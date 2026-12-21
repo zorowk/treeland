@@ -3,7 +3,7 @@
 
 #include "sessionoutputchannel.h"
 #include "output/outputmanager.h"
-#include "output/output.h"
+#include "output/logicaloutput.h"
 
 #include <woutputmanagerv1.h>
 
@@ -24,18 +24,18 @@ void SessionOutputChannel::setScale(WAYLIB_SERVER_NAMESPACE::WOutput *output, qr
         m_hardware->setScale(output, scale);
 }
 
-void SessionOutputChannel::setPrimary(Output *output)
+void SessionOutputChannel::setPrimary(LogicalOutput *output)
 {
     if (isActive())
         m_hardware->setPrimaryOutput(output, true);
 }
 
-void SessionOutputChannel::applyColor(Output *output, qreal brightness, uint32_t temperature,
-                                     std::function<void(Output::CommitColorResult)> completed)
+void SessionOutputChannel::applyColor(LogicalOutput *output, qreal brightness, uint32_t temperature,
+                                     std::function<void(LogicalOutput::CommitColorResult)> completed)
 {
     if (!isActive()) {
         if (completed)
-            completed(Output::CommitColorResult::Failed);
+            completed(LogicalOutput::CommitColorResult::Failed);
         return;
     }
 

@@ -9,11 +9,12 @@ OutputItem {
     id: outputItem
 
     required property SourceOutput targetOutputItem
-    // Treeland::Output wrapper, assigned by Output::createCopy().
+    // Treeland::LogicalOutput wrapper, assigned by the owning logical output.
     property QtObject treelandOutput
+    property QtObject outputHead
     property OutputViewport screenViewport: viewport
 
-    property OutputViewport sourceScreenViewport: targetOutputItem.screenViewport
+    property OutputViewport sourceScreenViewport: targetOutputItem?.screenViewport ?? null
 
     // Constants for fallback and precision thresholds
     readonly property int fallbackSize: 100
@@ -55,7 +56,7 @@ OutputItem {
             id: proxy
             sourceItem: sourceScreenViewport
             anchors.centerIn: parent
-            rotation: sourceScreenViewport.rotation
+            rotation: sourceScreenViewport?.rotation ?? 0
 
             width: sourcePixelSize.width
             height: sourcePixelSize.height

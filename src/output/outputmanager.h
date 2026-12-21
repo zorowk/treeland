@@ -7,6 +7,7 @@
 #include <QPointer>
 #include <QPoint>
 #include <QList>
+#include <QHash>
 #include <QMap>
 #include <QSet>
 #include <QString>
@@ -21,7 +22,8 @@
 #include <memory>
 #include <optional>
 
-class Output;
+class LogicalOutput;
+class OutputHead;
 class OutputConfig;
 class OutputGroupManagerInterfaceV1;
 class PlacementTracker;
@@ -65,9 +67,9 @@ public:
                            QObject *parent = nullptr);
     ~OutputManager() override;
 
-    QList<Output *> activeLayoutOutputs() const;
+    QList<LogicalOutput *> activeLayoutOutputs() const;
     QString outputLayoutId() const;
-    Output *findActiveOutput(const QString &outputId, const QRectF &preferredGeometry = QRectF()) const;
+    LogicalOutput *findActiveOutput(const QString &outputId, const QRectF &preferredGeometry = QRectF()) const;
 
     Mode mode() const;
     // The cursor placement belongs to the startup: before the initial output scan
@@ -83,11 +85,11 @@ public:
                               SessionManager *sessionManager);
     WAYLIB_SERVER_NAMESPACE::WXdgOutputManager *xwaylandOutputManager() const;
 
-    QList<SurfaceWrapper *> workspaceSurfaces(Output *filterOutput = nullptr) const;
-    Output *outputFor(WAYLIB_SERVER_NAMESPACE::WOutput *output) const;
-    Output *outputAtCursor() const;
-    void setPrimaryOutput(Output *output, bool updateDconfig = false);
-    const QList<Output *> &outputs() const;
+    QList<SurfaceWrapper *> workspaceSurfaces(LogicalOutput *filterOutput = nullptr) const;
+    LogicalOutput *outputFor(WAYLIB_SERVER_NAMESPACE::WOutput *output) const;
+    LogicalOutput *outputAtCursor() const;
+    void setPrimaryOutput(LogicalOutput *output, bool updateDconfig = false);
+    const QList<LogicalOutput *> &outputs() const;
     void requestAdditionalOutputs();
     void applyMode(Mode mode);
     void wakePoweredOffOutputs();
@@ -103,8 +105,7 @@ public:
                                     qlonglong lastSetSourceTime) override;
     void applyOutputGroups() override;
 
-    Output *findOutputByUuid(const QString &uuid) const;
-
+    LogicalOutput *findOutputByUuid(const QString &uuid) const;
 Q_SIGNALS:
     void modeChanged();
     void outputsChanged();
@@ -125,85 +126,84 @@ private:
     void outputAdded(WAYLIB_SERVER_NAMESPACE::WOutput *output);
     void outputRemoved(WAYLIB_SERVER_NAMESPACE::WOutput *output);
     void processOutputAdded(WAYLIB_SERVER_NAMESPACE::WOutput *output);
-    void onScreenAdded(Output *output, const QList<SurfaceWrapper *> &surfaces);
-    bool onScreenRemoved(Output *output, const QList<SurfaceWrapper *> &surfaces);
-    void onScreenDisabled(Output *output, const QList<SurfaceWrapper *> &surfaces);
-    void onScreenEnabled(Output *output);
+    void onScreenAdded(LogicalOutput *output, const QList<SurfaceWrapper *> &surfaces);
+    bool onScreenRemoved(LogicalOutput *output, const QList<SurfaceWrapper *> &surfaces);
+    void onScreenDisabled(LogicalOutput *output, const QList<SurfaceWrapper *> &surfaces);
+    void onScreenEnabled(LogicalOutput *output);
 
     bool restoreConfiguredSingleOutput(const QList<SurfaceWrapper *> &surfaces, bool updatePrimaryOutputConfig = false);
     void storeSingleOutputConfig();
     void clearSingleOutputConfig();
-    // Converts the mirror at INDEX back to a normal output. The replacement only
-    // enters the layout when the output is enabled, so a disabled output never
-    // publishes a wl_output global.
-    Output *convertMirrorToNormal(int index);
+
+    using ChangedOutputs = QList<QPointer<LogicalOutput>>;
+    void reconcileOutputGroups();
+    static void markOutputForRefresh(ChangedOutputs &changed, LogicalOutput *output);
+    void switchGroupSources(const QList<OutputGroupRuntime> &groups, ChangedOutputs &changed);
+    void updateHeadMembership(OutputHead *head,
+                              const QHash<QString, QString> &desiredMirrors,
+                              ChangedOutputs &changed);
+    void moveHeadAsMirror(OutputHead *head,
+                          LogicalOutput *owner,
+                          LogicalOutput *source,
+                          ChangedOutputs &changed);
+    void enableGroupSources(const QStringList &desiredSources, ChangedOutputs &changed);
+    void ensureMirrorAttachments(const QHash<QString, QString> &desiredMirrors,
+                                 ChangedOutputs &changed);
+    void syncOutputLayout(const QList<OutputHead *> &heads,
+                          const QStringList &desiredSources,
+                          const ChangedOutputs &changed);
+    void restorePrimaryOutput(const QStringList &desiredSources);
     void notifyOutputGroupsChanged();
 
-    Output *createNormalOutput(WAYLIB_SERVER_NAMESPACE::WOutput *output);
-    Output *createCopyOutput(WAYLIB_SERVER_NAMESPACE::WOutput *output, Output *proxy);
-    void registerOutput(Output *output, bool addToLayout);
-    Output *createAndRegisterNormalOutput(WAYLIB_SERVER_NAMESPACE::WOutput *output,
+    OutputHead *createHead(WAYLIB_SERVER_NAMESPACE::WOutput *output);
+    LogicalOutput *createNormalOutput(OutputHead *head);
+    OutputHead *outputHeadFor(WAYLIB_SERVER_NAMESPACE::WOutput *output) const;
+    OutputHead *outputHeadByUuid(const QString &uuid) const;
+    OutputHead *outputHeadById(const QString &id) const;
+    QList<OutputHead *> outputHeads() const;
+    void registerOutput(LogicalOutput *output, bool addToLayout);
+    LogicalOutput *createAndRegisterNormalOutput(WAYLIB_SERVER_NAMESPACE::WOutput *output,
                                           bool disabledForSingleOutput,
                                           bool deferEnable = false);
-    Output *createAndRegisterMirrorOutput(WAYLIB_SERVER_NAMESPACE::WOutput *output,
-                                          Output *source);
+    OutputHead *createAndRegisterMirrorOutput(WAYLIB_SERVER_NAMESPACE::WOutput *output,
+                                              LogicalOutput *source);
     void connectOutputSignals(WAYLIB_SERVER_NAMESPACE::WOutput *output);
     OutputGroupMemberInfo memberInfoFor(OutputConfig *config) const;
     void updateModeFromGroups(const QList<OutputGroupRuntime> &groups);
-    // True when uuid is claimed as a mirror by any effective output group right
-    // now. Evaluated on demand (not from the pending-config snapshot) so the
-    // check stays correct even if the pending configuration was replaced while
-    // a hardware commit was still in flight.
-    bool isEffectiveMirrorUuid(const QString &uuid) const;
-    // Stages into extraState only the fields the submitted state actually
-    // changes on a mirror head: mode/scale/transform/adaptive-sync, or the
-    // enabled flag when the head is being switched off. Returns true when
-    // anything was staged; an unchanged state stages nothing and the head is
-    // skipped. The head keeps following its source until the group reconcile
-    // reacts to it.
-    bool mirrorStatelessState(const WAYLIB_SERVER_NAMESPACE::WOutputState &state,
-                              WAYLIB_SERVER_NAMESPACE::WOutputHelper::ExtraState &extraState) const;
-    bool ensureInRootContainer(Output *output);
+    bool ensureInRootContainer(LogicalOutput *output);
     // Moves the primary output off `output` when it is the current primary.
     // Must run before the per-output surface containers of `output` are torn down.
-    void movePrimaryOutputAwayFrom(const Output *output);
-    void removeFromRootContainer(Output *output);
+    void movePrimaryOutputAwayFrom(const LogicalOutput *output);
+    void removeFromRootContainer(LogicalOutput *output);
     void removeFromRootContainer(WAYLIB_SERVER_NAMESPACE::WOutput *output);
+    void removeHeadFromLayout(WAYLIB_SERVER_NAMESPACE::WOutput *output);
+    void destroyLogicalOutput(LogicalOutput *output, LogicalOutput *surfaceTarget = nullptr);
     WAYLIB_SERVER_NAMESPACE::WOutputViewport *ownOutputViewport(
         WAYLIB_SERVER_NAMESPACE::WOutput *output) const;
-    // Builds and tests the wlr_output_state for one pending output state without
-    // applying anything. Returns false when the state cannot be built or the
-    // backend rejects it.
-    bool testOutputState(const WAYLIB_SERVER_NAMESPACE::WOutputState &state) const;
     void moveSurfaces(const QList<SurfaceWrapper *> &surfaces,
-                      Output *targetOutput,
-                      Output *sourceOutput);
-    void saveCurrentConfig(Output *output);
-    void publishOutput(Output *outputObject);
+                      LogicalOutput *targetOutput,
+                      LogicalOutput *sourceOutput);
+    void saveCurrentConfig(LogicalOutput *output);
+    void publishOutput(LogicalOutput *outputObject);
     void restoreOutputConfig(WAYLIB_SERVER_NAMESPACE::WOutput *output,
-                             Output *outputObject);
-    void restoreExtensionOutput(Output *outputObject);
-    void handleOutputCommit(bool success,
-                            WAYLIB_SERVER_NAMESPACE::WOutputHelper::ExtraState committedState,
-                            wlr_output_configuration_v1 *pendingConfig,
+                             LogicalOutput *outputObject);
+    void restoreExtensionOutput(LogicalOutput *outputObject);
+    QPoint toBasePosition(QPoint layoutPosition) const;
+    QPoint toLayoutPosition(QPoint basePosition) const;
+    void applyNormalizedLayout(
+        const QHash<WAYLIB_SERVER_NAMESPACE::WOutput *, QPoint> &basePositions = {});
+    void scheduleOutputCommit(qsizetype index);
+    void handleOutputCommit(wlr_output_configuration_v1 *config,
                             quint64 generation,
-                            WAYLIB_SERVER_NAMESPACE::WOutputHelper::ExtraState extraState,
-                            WAYLIB_SERVER_NAMESPACE::WOutputRenderWindow *renderWindow,
-                            WAYLIB_SERVER_NAMESPACE::WOutputViewport *viewport,
-                            QPointer<WAYLIB_SERVER_NAMESPACE::WOutput> output,
-                            QPoint outputPosition,
-                            bool enabled,
-                            bool statelessMirror = false);
-    int indexOf(WAYLIB_SERVER_NAMESPACE::WOutput *output) const;
-    Output *findOutputByName(const QString &name) const;
-    Output *findOutputById(const QString &id) const;
+                            qsizetype index,
+                            bool success,
+                            WAYLIB_SERVER_NAMESPACE::WOutputHelper::ExtraState state);
+    LogicalOutput *findOutputById(const QString &id) const;
     void allowNonDrmOutputAutoChangeMode(WAYLIB_SERVER_NAMESPACE::WOutput *output);
-    void enableAllOutputs();
     void restoreExtensionModeFromConfig();
     void finishInitialOutputScanIfReady();
-    Output *findFirstAvailableOutput(Output *excludeOutput) const;
-    void switchPrimaryOutput(Output *from, Output *to, const QList<SurfaceWrapper *> &surfaces);
-    void onPrimaryOutputConfigChanged();
+    LogicalOutput *findFirstAvailableOutput(LogicalOutput *excludeOutput) const;
+    void switchPrimaryOutput(LogicalOutput *from, LogicalOutput *to, const QList<SurfaceWrapper *> &surfaces);
     RootSurfaceContainer *m_rootContainer = nullptr;
     TreelandConfig *const m_config;
     QPointer<Session> m_session;
@@ -231,8 +231,11 @@ private:
     // goes through here too, so reads observe the last write without waiting
     // for that echo.
     QHash<QString, OutputGroupMemberInfo> m_groupMembership;
-    QString m_mirrorDelegatedPrimaryId;
-    QList<Output *> m_outputs;
+    QList<OutputHead *> m_heads;
+    QList<LogicalOutput *> m_outputs;
+    QPoint m_layoutOrigin;
+    QPointer<OutputHead> m_primaryHead;
+    QHash<QString, QPointer<LogicalOutput>> m_groupOutputs;
     QList<WAYLIB_SERVER_NAMESPACE::WOutput *> m_initialOutputs;
     QMap<WAYLIB_SERVER_NAMESPACE::WOutput *, OutputConfig *> m_pendingOutputs;
     bool m_backendStartFinished = false;
@@ -257,24 +260,34 @@ private:
 
     std::unique_ptr<PlacementTracker> m_placementTracker;
 
+    struct HeadCommit
+    {
+        QPointer<OutputHead> head;
+        QPointer<WAYLIB_SERVER_NAMESPACE::WOutputHelper> helper;
+        WAYLIB_SERVER_NAMESPACE::WOutputHelper::ExtraState requested;
+        WAYLIB_SERVER_NAMESPACE::WOutputHelper::ExtraState previous;
+        bool wasActive = false;
+        bool committed = false;
+    };
+    bool prepareOutputCommits(const QList<WAYLIB_SERVER_NAMESPACE::WOutputState> &states,
+                              QList<HeadCommit> &commits) const;
+    static bool stageOutputCommits(const QList<HeadCommit> &commits);
+    void restoreCommittedHeads();
+
     struct PendingOutputConfig
     {
         wlr_output_configuration_v1 *config = nullptr;
         QPointer<WAYLIB_SERVER_NAMESPACE::WOutputManagerV1> protocol;
         QPointer<Session> owner;
         QList<WAYLIB_SERVER_NAMESPACE::WOutputState> states;
-        // Mirror heads whose per-head settings are applied in place while copy
-        // mode stays active (stateless apply); their persisted config is
-        // rewritten (new mode/scale/transform/adaptive-sync) but the position
-        // stays untouched because a mirror is not in the layout.
-        QSet<WAYLIB_SERVER_NAMESPACE::WOutput *> statelessMirrors;
-        int pendingCommits = 0;
+        QList<HeadCommit> commits;
+        QHash<WAYLIB_SERVER_NAMESPACE::WOutput *, QPoint> basePositions;
+        qsizetype pendingCommits = 0;
         bool allSuccess = true;
         std::optional<PlacementInhibitor> placementInhibitor;
     };
     PendingOutputConfig m_pendingOutputConfig;
 
-    void onOutputCommitFinished(wlr_output_configuration_v1 *config, bool success);
     // The single exit of an apply: answers the client and stores the applied
     // state. Every path that ends a pending configuration goes through here.
     void answerPendingConfiguration(bool ok);

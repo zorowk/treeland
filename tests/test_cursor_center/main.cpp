@@ -4,7 +4,7 @@
 #include "core/treeland.h"
 #include "core/waylandserver.h"
 #include "dconfig/dconfigmanager.h"
-#include "output/output.h"
+#include "output/logicaloutput.h"
 #include "test-dconfig-service.h"
 #include "test-environment.h"
 
@@ -44,8 +44,8 @@ private Q_SLOTS:
                                  20s);
         QTRY_VERIFY_WITH_TIMEOUT(root->outputs().size() == 2, 20s);
 
-        Output *configured = root->primaryOutput();
-        Output *other = otherOutput(root, configured);
+        LogicalOutput *configured = root->primaryOutput();
+        LogicalOutput *other = otherOutput(root, configured);
         QVERIFY(other);
         QTRY_VERIFY_WITH_TIMEOUT(!configured->geometry().isEmpty(), 20s);
         QTRY_VERIFY_WITH_TIMEOUT(!other->geometry().isEmpty(), 20s);
@@ -88,7 +88,7 @@ private:
         return server ? server->rootSurfaceContainer() : nullptr;
     }
 
-    static Output *otherOutput(RootSurfaceContainer *root, Output *notThis)
+    static LogicalOutput *otherOutput(RootSurfaceContainer *root, LogicalOutput *notThis)
     {
         for (auto *output : root->outputs()) {
             if (output != notThis)

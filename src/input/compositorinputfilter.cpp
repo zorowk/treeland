@@ -7,7 +7,7 @@
 #include "idle/idlemanager.h"
 #include "capture/capturemanager.h"
 #include "surface/seatsurfacemanager.h"
-#include "output/output.h"
+#include "output/logicaloutput.h"
 #include "output/outputmanager.h"
 #include "seat/seatmanager.h"
 #include "surface/surfacewrapper.h"

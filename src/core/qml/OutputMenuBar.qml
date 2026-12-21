@@ -82,21 +82,21 @@ Item {
                     MenuItem {
                         text: "Normal"
                         onClicked: {
-                            output.setTransform(WaylandOutput.Normal)
+                            output.outputHead.setTransform(WaylandOutput.Normal)
                         }
                     }
 
                     MenuItem {
                         text: "R90"
                         onClicked: {
-                            output.setTransform(WaylandOutput.R90)
+                            output.outputHead.setTransform(WaylandOutput.R90)
                         }
                     }
 
                     MenuItem {
                         text: "R270"
                         onClicked: {
-                            output.setTransform(WaylandOutput.R270)
+                            output.outputHead.setTransform(WaylandOutput.R270)
                         }
                     }
                 }

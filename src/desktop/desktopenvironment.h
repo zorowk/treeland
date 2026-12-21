@@ -18,7 +18,7 @@ class SessionMultitaskView;
 class SessionInputChannel;
 class SessionOutputManager;
 class ForeignToplevelManagerInterfaceV3;
-class Output;
+class LogicalOutput;
 Q_MOC_INCLUDE("workspace/workspace.h")
 Q_MOC_INCLUDE("treelanduserconfig.hpp")
 Q_MOC_INCLUDE("session/sessionswitcher.h")

@@ -17,7 +17,7 @@
 #include "modules/layer-shell-extension/layershellextensionmanagerinterfacev1.h"
 #include "modules/wine-window-management/winewindowmanagement.h"
 #include "modules/wine-window-state/winewindowstate.h"
-#include "output/output.h"
+#include "output/logicaloutput.h"
 #include "rootsurfacecontainer.h"
 #include "core/waylandserver.h"
 #include "showdesktop/showdesktop.h"
@@ -115,7 +115,7 @@ ShellHandler::ShellHandler(RootSurfaceContainer *rootContainer, [[maybe_unused]]
             this,
             [this] {
                 for (auto *output : m_rootSurfaceContainer->outputs()) {
-                    if (!output->isSource())
+                    if (!output->sourceHead())
                         continue;
                     watchXWaylandDesktopOutput(output);
                 }
@@ -136,10 +136,10 @@ ShellHandler::ShellHandler(RootSurfaceContainer *rootContainer, [[maybe_unused]]
 }
 
 #ifndef DISABLE_XWAYLAND
-void ShellHandler::watchXWaylandDesktopOutput(Output *output)
+void ShellHandler::watchXWaylandDesktopOutput(LogicalOutput *output)
 {
     connect(output,
-            &Output::exclusiveZoneChanged,
+            &LogicalOutput::exclusiveZoneChanged,
             this,
             &ShellHandler::updateXWaylandDesktopProperties,
             Qt::UniqueConnection);
@@ -149,7 +149,7 @@ void ShellHandler::watchXWaylandDesktopOutput(Output *output)
             &ShellHandler::updateXWaylandDesktopProperties,
             Qt::UniqueConnection);
     connect(output,
-            &Output::activeChanged,
+            &LogicalOutput::activeChanged,
             this,
             &ShellHandler::updateXWaylandDesktopProperties,
             Qt::UniqueConnection);
@@ -189,7 +189,7 @@ void ShellHandler::updateXWaylandDesktopProperties()
         QRect geometry;
         QRect workarea;
         for (auto *output : m_rootSurfaceContainer->outputs()) {
-            if (!output->isSource())
+            if (!output->sourceHead())
                 continue;
             auto *state = session->outputManager()->outputState(output);
             const auto logical = state->geometry();
@@ -415,7 +415,7 @@ WXWayland *ShellHandler::createXWayland(WServer *server,
         xwayland->setAtomSupported(atomNoTitlebar, true);
 
         for (auto *output : m_rootSurfaceContainer->outputs()) {
-            if (!output->isSource())
+            if (!output->sourceHead())
                 continue;
             watchXWaylandDesktopOutput(output);
         }

@@ -9,10 +9,10 @@ FocusScope {
     required property QtObject outputItem
     
     // Position and size
-    x: outputItem.x
-    y: outputItem.y
-    width: outputItem.width
-    height: outputItem.height
+    x: outputItem?.x ?? 0
+    y: outputItem?.y ?? 0
+    width: outputItem?.width ?? 0
+    height: outputItem?.height ?? 0
     
     Component.onCompleted: forceActiveFocus()
     

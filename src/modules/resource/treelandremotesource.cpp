@@ -9,7 +9,7 @@
 #include "core/shellhandler.h"
 #include "idle/idlemanager.h"
 #include "modules/shortcut/shortcutcontroller.h"
-#include "output/output.h"
+#include "output/logicaloutput.h"
 #include "core/waylandserver.h"
 #include "greeter/sessionmodel.h"
 #include "greeter/greeterproxy.h"
@@ -2027,7 +2027,7 @@ bool TreelandRemoteSource::startDamageRecording(QString outputName)
     if (!root || outputName.isEmpty())
         return false;
 
-    Output *selected = nullptr;
+    LogicalOutput *selected = nullptr;
     for (auto *output : root->outputs()) {
         if (output && output->screenViewport()
             && (output->getOutputId() == outputName

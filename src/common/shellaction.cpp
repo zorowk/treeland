@@ -5,7 +5,7 @@
 
 #include "common/treelandlogging.h"
 #include "interfaces/multitaskviewinterface.h"
-#include "output/output.h"
+#include "output/logicaloutput.h"
 #include "core/waylandserver.h"
 #include "showdesktop/showdesktop.h"
 #include "surface/surfacewrapper.h"

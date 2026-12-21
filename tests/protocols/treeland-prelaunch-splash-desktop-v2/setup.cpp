@@ -16,7 +16,7 @@
 #include <QQuickItem>
 #include <QTimer>
 
-#include "output/output.h"
+#include "output/logicaloutput.h"
 #include <wbackend.h>
 #include <wbufferitem.h>
 #include <woutputrenderwindow.h>

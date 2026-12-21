@@ -6,7 +6,7 @@
 #include "server-bridge.h"
 #include "core/shellhandler.h"
 #include "core/waylandserver.h"
-#include "output/output.h"
+#include "output/logicaloutput.h"
 #include "surface/surfacewrapper.h"
 #include "workspace/workspace.h"
 
@@ -24,7 +24,7 @@ namespace {
 QPointer<SurfaceWrapper> g_wrapper;
 QPointer<SurfaceWrapper> g_popup;
 
-int ownerIndex(WaylandServer *server, Output *owner)
+int ownerIndex(WaylandServer *server, LogicalOutput *owner)
 {
     if (!owner)
         return -1;
@@ -72,7 +72,7 @@ void workspace_owns_output_apply(void *data)
 
     state->output_count = 0;
     for (WOutput *woutput : server->backend()->outputList()) {
-        Output *output = server->getOutput(woutput);
+        LogicalOutput *output = server->getOutput(woutput);
         if (!output)
             continue;
         if (state->output_count < WORKSPACE_OWNS_OUTPUT_MAX_OUTPUTS) {

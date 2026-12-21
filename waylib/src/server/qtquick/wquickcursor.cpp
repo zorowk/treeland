@@ -415,8 +415,11 @@ void WQuickCursor::setCursor(WCursor *cursor)
         return;
 
     if (d->cursor) {
-        Q_ASSERT(d->cursor->eventWindow() == window());
-        d->cursor->setEventWindow(nullptr);
+        // Another output delegate sharing this cursor may have detached first.
+        if (d->cursor->eventWindow()) {
+            Q_ASSERT(d->cursor->eventWindow() == window());
+            d->cursor->setEventWindow(nullptr);
+        }
         bool ok = QObject::disconnect(d->cursor, nullptr, this, nullptr);
         Q_ASSERT(ok);
     }

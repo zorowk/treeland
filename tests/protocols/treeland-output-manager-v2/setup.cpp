@@ -4,7 +4,7 @@
 #include "server-bridge.h"
 #include "core/waylandserver.h"
 #include "core/rootsurfacecontainer.h"
-#include "output/output.h"
+#include "output/logicaloutput.h"
 #include "output/outputmanager.h"
 
 #include <QPointer>
@@ -36,7 +36,7 @@ extern "C" bool protocol_test_ready(WaylandServer *server)
     if (outputs.size() < 2 || !root->primaryOutput())
         return false;
 
-    for (Output *output : outputs) {
+    for (LogicalOutput *output : outputs) {
         if (!output || !output->output() || output->uuid().isEmpty()
             || !output->isActive())
             return false;
@@ -54,13 +54,11 @@ extern "C" void protocol_test_disable_output()
     if (outputs.isEmpty())
         return;
 
-    Output *target = root->primaryOutput() ? root->primaryOutput() : outputs.first();
+    LogicalOutput *target = root->primaryOutput() ? root->primaryOutput() : outputs.first();
     if (!target || !target->output())
         return;
 
-    // Leaving the desktop, not DPMS: the client-facing "disabled" state is
-    // Output::isActive(), so the helper must not poke wlr_output->enabled alone.
-    target->deactivate();
+    target->sourceHead()->disable();
 }
 
 extern "C" void protocol_test_enter_copy_mode(void *data)
@@ -78,8 +76,10 @@ extern "C" void protocol_test_enter_copy_mode(void *data)
     if (om->mode() != OutputManager::Mode::Copy)
         return;
 
-    for (Output *output : root->outputs()) {
-        if (output && !output->isSource()) {
+    for (LogicalOutput *output : root->outputs()) {
+        if (!output)
+            continue;
+        if (!output->mirrorHeads().isEmpty()) {
             *ok = 1;
             return;
         }
@@ -105,8 +105,10 @@ extern "C" void protocol_test_leave_copy_mode(void *data)
     if (outputs.size() < 2)
         return;
 
-    for (Output *output : outputs) {
-        if (!output || !output->isSource() || !output->output() || !output->output()->isEnabled())
+    for (LogicalOutput *output : outputs) {
+        if (!output || !output->sourceHead() || !output->output() || !output->output()->isEnabled())
+            return;
+        if (!output->mirrorHeads().isEmpty())
             return;
     }
     *ok = 1;

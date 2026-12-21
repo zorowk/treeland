@@ -13,7 +13,7 @@
 class QTimer;
 
 class RootSurfaceContainer;
-class Output;
+class LogicalOutput;
 class WaylandServer;
 
 class SeatSurfaceManager : public QObject
@@ -44,7 +44,7 @@ public:
             SurfaceWrapper::TileMode::None; ///< Edge-tiling mode detected during move
         bool edgeTilePreviewActive = false; ///< Whether the edge-tiling preview is activated
         bool edgeTileInnerBorder = false;   ///< Whether the detected edge is shared with an adjacent output (inner edge)
-        Output *detectedTileOutput = nullptr;  ///< The output on which the edge was detected (for cross-screen preview updates)
+        LogicalOutput *detectedTileOutput = nullptr;  ///< The output on which the edge was detected (for cross-screen preview updates)
         SurfaceWrapper::State initialState =
             SurfaceWrapper::State::Normal;  ///< Surface state before de-tiling at drag start
         SurfaceWrapper::TileMode initialTileMode =
@@ -52,7 +52,7 @@ public:
         QRectF initialNormalGeometry;       ///< Normal geometry before drag started
         QRectF initialNormalGeometryArea;   ///< Work area for initialNormalGeometry
         QRectF initialTilingGeometry;       ///< Tiling geometry before drag started
-        QPointer<Output> initialOutput;     ///< Output owning the surface at drag start
+        QPointer<LogicalOutput> initialOutput;     ///< Output owning the surface at drag start
         bool initialPositionAutomatic = false; ///< positionAutomatic() before drag started
     };
 

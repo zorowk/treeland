@@ -44,7 +44,7 @@ class CaptureSource : public QObject
 public:
     enum CaptureSourceType
     {
-        Output = 0x1,
+        LogicalOutput = 0x1,
         Window = 0x2,
         Region = 0x4,
         Surface = 0x8,

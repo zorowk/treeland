@@ -4,7 +4,7 @@
 #include "layersurfacecontainer.h"
 
 #include "core/rootsurfacecontainer.h"
-#include "output/output.h"
+#include "output/logicaloutput.h"
 #include "core/waylandserver.h"
 #include "surface/surfacewrapper.h"
 #include "common/treelandlogging.h"
@@ -15,14 +15,14 @@
 WAYLIB_SERVER_USE_NAMESPACE
 
 
-OutputLayerSurfaceContainer::OutputLayerSurfaceContainer(Output *output,
+OutputLayerSurfaceContainer::OutputLayerSurfaceContainer(LogicalOutput *output,
                                                          LayerSurfaceContainer *parent)
     : SurfaceContainer(parent)
     , m_output(output)
 {
 }
 
-Output *OutputLayerSurfaceContainer::output() const
+LogicalOutput *OutputLayerSurfaceContainer::output() const
 {
     return m_output;
 }
@@ -50,7 +50,7 @@ LayerSurfaceContainer::LayerSurfaceContainer(SurfaceContainer *parent)
 {
 }
 
-void LayerSurfaceContainer::addOutput(Output *output)
+void LayerSurfaceContainer::addOutput(LogicalOutput *output)
 {
     Q_ASSERT(!getSurfaceContainer(output));
     auto container = new OutputLayerSurfaceContainer(output, this);
@@ -58,7 +58,7 @@ void LayerSurfaceContainer::addOutput(Output *output)
     updateSurfacesContainer();
 }
 
-void LayerSurfaceContainer::removeOutput(Output *output)
+void LayerSurfaceContainer::removeOutput(LogicalOutput *output)
 {
     OutputLayerSurfaceContainer *container = getSurfaceContainer(output);
     Q_ASSERT(container);
@@ -80,7 +80,7 @@ void LayerSurfaceContainer::removeOutput(Output *output)
     container->deleteLater();
 }
 
-OutputLayerSurfaceContainer *LayerSurfaceContainer::getSurfaceContainer(const Output *output) const
+OutputLayerSurfaceContainer *LayerSurfaceContainer::getSurfaceContainer(const LogicalOutput *output) const
 {
     return getSurfaceContainer(output->output());
 }

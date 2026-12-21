@@ -5,7 +5,7 @@
 #include "core/rootsurfacecontainer.h"
 #include "server-bridge.h"
 #include "core/waylandserver.h"
-#include "output/output.h"
+#include "output/logicaloutput.h"
 #include "surface/surfacewrapper.h"
 #include "wlr-layer-shell-unstable-v1.h"
 #include <wlayersurface.h>

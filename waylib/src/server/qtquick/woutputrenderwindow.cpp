@@ -1526,9 +1526,9 @@ void WOutputRenderWindowPrivate::init(OutputHelper *helper)
     });
 
     for (auto layer : std::as_const(layers)) {
-        if (layer->outputs().contains(helper->outputViewport())) {
+        // Viewport initialization can already attach a layer through QML bindings.
+        if (layer->outputs().contains(helper->outputViewport()) && !helper->getLayer(layer))
             helper->attachLayer(layer);
-        }
     }
 }
 

@@ -9,7 +9,7 @@
 #include "common/treelandlogging.h"
 #include "core/rootsurfacecontainer.h"
 #include "output/outputmanager.h"
-#include "output/output.h"
+#include "output/logicaloutput.h"
 #include "outputconfig.hpp"
 #include "treelandconfig.hpp"
 
@@ -18,8 +18,6 @@
 
 #include <woutput.h>
 #include <wbackend.h>
-
-#include <QSet>
 
 SessionOutputManager::SessionOutputManager(TreelandConfig *config, ConfigProvider outputConfiguration,
                                          DesktopSurfaceModel *surfaces, SessionOutputChannel *channel,
@@ -78,8 +76,12 @@ void SessionOutputManager::refresh()
         return;
 
     bool ready = true;
-    for (auto *output : m_hardware->outputs())
-        ready &= configurationReady(config(output->getOutputId()));
+    for (auto *output : m_hardware->outputs()) {
+        for (auto *head : output->heads()) {
+            if (head)
+                ready &= configurationReady(config(head->getOutputId()));
+        }
+    }
 
     if (!ready)
         return;
@@ -96,7 +98,7 @@ qreal SessionOutputManager::effectiveScale() const
 {
     qreal scale = 1.0;
     for (auto *output : m_hardware->outputs()) {
-        if (!output->isSource())
+        if (!output || !output->sourceHead())
             continue;
         if (output->isActive())
             scale = qMax(scale, qreal(output->output()->scale()));
@@ -108,7 +110,7 @@ qreal SessionOutputManager::effectiveScale() const
 qreal SessionOutputManager::scaleAt(const QPointF &position)
 {
     for (auto *output : m_hardware->outputs()) {
-        if (!output->isSource())
+        if (!output || !output->sourceHead())
             continue;
         auto *native = output->output();
         if (native && outputState(output)->geometry().contains(position))
@@ -118,11 +120,11 @@ qreal SessionOutputManager::scaleAt(const QPointF &position)
     return effectiveScale();
 }
 
-QPointF SessionOutputManager::defaultPosition(Output *target)
+QPointF SessionOutputManager::defaultPosition(LogicalOutput *target)
 {
     qreal x = 0;
     for (auto *output : m_hardware->outputs()) {
-        if (!output->isSource())
+        if (!output || !output->sourceHead())
             continue;
         if (output == target)
             break;
@@ -165,52 +167,53 @@ void SessionOutputManager::setPrimaryOutput(const QString &name)
     }
 }
 
-void SessionOutputManager::applyColor(Output *output, qreal brightness, uint32_t temperature,
-                                     std::function<void(Output::CommitColorResult)> completed)
+void SessionOutputManager::applyColor(LogicalOutput *output, qreal brightness, uint32_t temperature,
+                                     std::function<void(LogicalOutput::CommitColorResult)> completed)
 {
     m_channel->applyColor(output, brightness, temperature, std::move(completed));
+}
+
+QList<WOutputState> SessionOutputManager::configuration(const QList<LogicalOutput *> &outputs)
+{
+    QList<WOutputState> states;
+    for (auto *logical : outputs) {
+        if (!logical || !logical->output())
+            continue;
+        const QPoint position = logical->output()->position();
+        for (auto *head : logical->heads()) {
+            auto *physical = head->output();
+            if (!physical || !physical->handle())
+                continue;
+
+            auto *native = physical->handle();
+            const bool active = head->active();
+            states.append(WOutputState {
+                .output = physical,
+                .enabled = active,
+                .mode = native->current_mode,
+                .x = active ? position.x() : 0,
+                .y = active ? position.y() : 0,
+                .customModeSize = QSize(native->width, native->height),
+                .customModeRefresh = native->refresh,
+                .transform = physical->orientation(),
+                .scale = physical->scale(),
+                .adaptiveSyncEnabled = native->adaptive_sync_status == WLR_OUTPUT_ADAPTIVE_SYNC_ENABLED
+            });
+        }
+    }
+    return states;
 }
 
 void SessionOutputManager::publishConfiguration()
 {
     if (!configurationReady(m_config))
         return;
-    QList<WOutputState> states;
-    QSet<WOutput *> seen;
-    for (auto *output : m_hardware->outputs()) {
-        auto *physical = output->output();
-        if (!physical || seen.contains(physical))
-            continue;
 
-        seen.insert(physical);
-        auto *native = physical->handle();
-        const auto position = physical->position();
-        // A head that is only powered off has not left the desktop, so it is
-        // published enabled: it keeps its layout slot, its position and its
-        // workspace, and a client reading the configuration back must not turn
-        // DPMS into "the user disabled this screen".
-        //
-        // An enabled head still has to describe a mode. current_mode is null for
-        // heads driven by a custom mode, which is fine: wlroots fakes the mode
-        // from custom_mode, so the size and refresh below are enough. A head with
-        // neither cannot be described, and reporting it as disabled beats
-        // publishing an enabled head without a mode.
-        const bool hasMode = native->current_mode || native->width > 0;
-        states.append(WOutputState {
-            .output = physical,
-            .enabled = output->isActive() && hasMode,
-            .mode = native->current_mode,
-            .x = position.x(),
-            .y = position.y(),
-            .customModeSize = QSize(native->width, native->height),
-            .customModeRefresh = native->refresh,
-            .transform = physical->orientation(),
-            .scale = physical->scale(),
-            .adaptiveSyncEnabled = native->adaptive_sync_status == WLR_OUTPUT_ADAPTIVE_SYNC_ENABLED
-        });
-        outputState(output)->arrangeLayerSurfaces();
+    for (auto *output : m_hardware->outputs()) {
+        if (output)
+            outputState(output)->arrangeLayerSurfaces();
     }
-    m_protocol->setOutputStates(states);
+    m_protocol->setOutputStates(configuration(m_hardware->outputs()));
     Q_EMIT desktopGeometryChanged();
 }
 
@@ -219,7 +222,7 @@ void SessionOutputManager::requestConfiguration(wlr_output_configuration_v1 *con
     m_channel->configure(m_protocol, configuration, onlyTest);
 }
 
-SessionOutput *SessionOutputManager::outputState(Output *output)
+SessionOutput *SessionOutputManager::outputState(LogicalOutput *output)
 {
     if (auto *state = m_outputs.value(output))
         return state;
@@ -235,7 +238,7 @@ SessionOutput *SessionOutputManager::outputState(Output *output)
     return state;
 }
 
-SessionOutput::SessionOutput(SessionOutputManager *manager, Output *output)
+SessionOutput::SessionOutput(SessionOutputManager *manager, LogicalOutput *output)
     : QObject(manager)
     , m_windows(new SurfaceListModel(this))
     , m_minimized(new SurfaceFilterModel(m_windows))
