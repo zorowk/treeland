@@ -7,6 +7,7 @@
 
 #include "common/treelandlogging.h"
 #include "dconfig/dconfigmanager.h"
+#include "dconfig/outputconfigext.h"
 #include "core/rootsurfacecontainer.h"
 #include "core/waylandserver.h"
 #include "utils/graphicsplatform.h"
@@ -678,6 +679,7 @@ void OutputManager::processOutputAdded(WOutput *output)
     } else {
         publishOutput(o);
     }
+    applyNormalizedLayout();
     onScreenAdded(o, workspaceSurfaces());
 
     if (m_outputGroupManager) {
@@ -881,6 +883,8 @@ void OutputManager::finishInitialOutputScanIfReady()
         }
     }
 
+    applyNormalizedLayout();
+
     Output *primaryOutput = nullptr;
     if (singleOutputActive) {
         primaryOutput = findOutputById(singleOutputId);
@@ -1005,6 +1009,7 @@ void OutputManager::outputRemoved(WOutput *output)
     // output it is told about was the primary one.
     const bool removedWasPrimary = m_rootContainer->primaryOutput() == o;
     removeFromRootContainer(o);
+    applyNormalizedLayout();
     const bool removedConfiguredSingleOutput = onScreenRemoved(o, surfaces, removedWasPrimary);
     // When the seat becomes inactive (e.g. VT switch), wlroots tears down every
     // DRM output synchronously. The restore below re-enables the remaining
@@ -1326,9 +1331,8 @@ void OutputManager::saveCurrentConfig(Output *output)
         wlrOutput->adaptive_sync_status == WLR_OUTPUT_ADAPTIVE_SYNC_ENABLED);
 
     if (auto *layout = output->output()->layout()) {
-        if (auto *layoutOutput = wlr_output_layout_get(layout->handle(), wlrOutput)) {
-            outputConfig->setX(layoutOutput->x);
-            outputConfig->setY(layoutOutput->y);
+        if (const auto layoutPos = layout->position(output->output())) {
+            setOutputConfigPosition(outputConfig, *layoutPos + m_layoutOrigin);
         }
     }
 }
@@ -1402,9 +1406,8 @@ void OutputManager::restoreOutputConfig(WAYLIB_SERVER_NAMESPACE::WOutput *output
     }
 
     const bool needsInitialEnable = !output->isEnabled() || !output->property("_Enabled").toBool();
-    const QPoint targetPos(static_cast<int>(config->x()), static_cast<int>(config->y()));
-    if (auto *layout = m_rootContainer->outputLayout()) {
-        layout->move(output, targetPos);
+    if (auto *layout = m_rootContainer->outputLayout(); layout && layout->outputs().size() > 1) {
+        layout->move(output, outputConfigPosition(config) - m_layoutOrigin);
     }
     if (needsInitialEnable) {
         if (!applySavedOutputState(outputObject,
@@ -1713,10 +1716,8 @@ Output *OutputManager::convertMirrorToNormal(int index)
     // before the state is saved, otherwise copy mode would rewrite the
     // arrangement the user made for that output.
     auto *config = output->config();
-    const bool hasSavedPosition = configurationReady(config)
-        && (!config->xIsDefaultValue() || !config->yIsDefaultValue());
-    const QPoint savedPosition(static_cast<int>(hasSavedPosition ? config->x() : 0),
-                               static_cast<int>(hasSavedPosition ? config->y() : 0));
+    const bool hasOriginPosition = configurationReady(config) && outputConfigHasPosition(config);
+    const QPoint originPosition = outputConfigPosition(config);
 
     m_outputs.removeAt(index);
     removeFromRootContainer(output);
@@ -1736,10 +1737,10 @@ Output *OutputManager::convertMirrorToNormal(int index)
     if (wasEnabled) {
         replacement->enable();
     }
-    if (hasSavedPosition) {
+    if (hasOriginPosition) {
         if (auto *layout = m_rootContainer->outputLayout();
             layout && layout->outputs().contains(woutput)) {
-            layout->move(woutput, savedPosition);
+            layout->move(woutput, originPosition - m_layoutOrigin);
         }
     }
     saveCurrentConfig(replacement);
@@ -1885,6 +1886,8 @@ void OutputManager::applyOutputGroups()
         output->deleteLater();
     }
 
+    applyNormalizedLayout();
+
     // A mirror can never be the primary output. The pointer is guarded because
     // the loops above replace output objects and the container may still hold
     // the one it removed.
@@ -1988,6 +1991,8 @@ void OutputManager::restoreExtensionModeFromConfig()
         }
     }
 
+    applyNormalizedLayout();
+
     Output *primaryOutput = findOutputById(m_config->primaryOutputId());
     if (!primaryOutput) {
         primaryOutput = m_outputs.constFirst();
@@ -2030,7 +2035,7 @@ void OutputManager::restoreExtensionOutput(Output *outputObject)
     if (auto *layout = m_rootContainer->outputLayout();
         layout && layout->outputs().contains(output)) {
         const QPoint position = saved
-            ? QPoint(static_cast<int>(config->x()), static_cast<int>(config->y()))
+            ? outputConfigPosition(config)
             : (m_session ? m_session->outputManager()->defaultPosition(outputObject).toPoint() : QPoint());
         layout->move(output, position);
     }
@@ -2049,6 +2054,74 @@ void OutputManager::restoreExtensionOutput(Output *outputObject)
     }
     // applySavedOutputState() stages the state and resizes the item/viewport,
     // including the viewport rotation, before the commit frame is rendered.
+}
+
+void OutputManager::applyNormalizedLayout(
+    const QHash<WAYLIB_SERVER_NAMESPACE::WOutput *, QPoint> &knownOrigins)
+{
+    auto *layout = m_rootContainer ? m_rootContainer->outputLayout() : nullptr;
+    if (!layout) {
+        return;
+    }
+
+    if (layout->outputs().isEmpty()) {
+        m_originPositions.clear();
+        m_layoutOrigin = QPoint(0, 0);
+        return;
+    }
+
+    const QPoint previousOrigin = m_layoutOrigin;
+    const auto previousOrigins = std::exchange(m_originPositions, {});
+    QHash<WAYLIB_SERVER_NAMESPACE::WOutput *, QPoint> originPositions;
+    QPoint newOrigin;
+    for (auto *woutput : layout->outputs()) {
+        if (!woutput || !woutput->handle()) {
+            continue;
+        }
+        const auto currentPos = layout->position(woutput);
+        if (!currentPos) {
+            continue;
+        }
+        QPoint originPos;
+        if (knownOrigins.contains(woutput)) {
+            originPos = knownOrigins.value(woutput);
+        } else if (previousOrigins.contains(woutput)
+                   && *currentPos + previousOrigin == previousOrigins.value(woutput)) {
+            originPos = previousOrigins.value(woutput);
+        } else if (Output *output = outputFor(woutput)) {
+            auto *config = output->config();
+            originPos = configurationReady(config) && outputConfigHasPosition(config)
+                ? outputConfigPosition(config)
+                : *currentPos + previousOrigin;
+        } else {
+            originPos = *currentPos + previousOrigin;
+        }
+        if (originPositions.isEmpty()) {
+            newOrigin = originPos;
+        } else {
+            newOrigin.setX(std::min(newOrigin.x(), originPos.x()));
+            newOrigin.setY(std::min(newOrigin.y(), originPos.y()));
+        }
+        originPositions.insert(woutput, originPos);
+    }
+
+    if (originPositions.isEmpty()) {
+        return;
+    }
+
+    m_layoutOrigin = newOrigin;
+    m_originPositions = originPositions;
+    for (auto it = originPositions.cbegin(); it != originPositions.cend(); ++it) {
+        auto *woutput = it.key();
+        const auto currentPos = layout->position(woutput);
+        if (!currentPos) {
+            continue;
+        }
+        const QPoint target = it.value() - newOrigin;
+        if (target != *currentPos) {
+            layout->move(woutput, target);
+        }
+    }
 }
 
 void OutputManager::setGamma(wlr_gamma_control_manager_v1_set_gamma_event *event)
@@ -2130,16 +2203,17 @@ void OutputManager::testOrApplyConfiguration(WOutputManagerV1 *protocol,
         && std::all_of(states.cbegin(), states.cend(), [](const WOutputState &state) {
                return !state.enabled || (state.x == 0 && state.y == 0);
            });
-    const auto currentlyEnabledOutputCount = std::count_if(
-        states.cbegin(), states.cend(), [](const WOutputState &state) {
-            return state.output->isEnabled();
-        });
+    auto *layout = m_rootContainer ? m_rootContainer->outputLayout() : nullptr;
+    const auto currentlyEnabledOutputCount = layout ? layout->outputs().size() : 0;
     const bool expandingFromSingleOutput =
         currentlyEnabledOutputCount == 1 && enabledOutputCount > 1;
 
+    QHash<WOutput *, QPoint> originPositions;
+    bool restoredFromSavedConfig = false;
     if (m_mode == Mode::Extension
         && (allEnabledOutputsOverlap || expandingFromSingleOutput)) {
         QList<WOutputState> restoredStates = states;
+        QHash<WOutput *, QPoint> restoredOriginPositions;
         bool configsValid = true;
         bool hasNonZeroPosition = false;
 
@@ -2164,9 +2238,11 @@ void OutputManager::testOrApplyConfiguration(WOutputManagerV1 *protocol,
                 break;
             }
 
-            state.x = static_cast<int32_t>(outputConfig->x());
-            state.y = static_cast<int32_t>(outputConfig->y());
+            const QPoint originPos = outputConfigPosition(outputConfig);
+            state.x = originPos.x();
+            state.y = originPos.y();
             hasNonZeroPosition |= state.x != 0 || state.y != 0;
+            restoredOriginPositions.insert(state.output, QPoint(state.x, state.y));
             state.mode = closestOutputMode(state.output, width, height, refresh);
             if (!state.mode) {
                 configsValid = false;
@@ -2176,6 +2252,8 @@ void OutputManager::testOrApplyConfiguration(WOutputManagerV1 *protocol,
 
         if (configsValid && hasNonZeroPosition) {
             states = std::move(restoredStates);
+            originPositions = std::move(restoredOriginPositions);
+            restoredFromSavedConfig = true;
         }
     }
 
@@ -2226,19 +2304,74 @@ void OutputManager::testOrApplyConfiguration(WOutputManagerV1 *protocol,
     // the head never enters the layout, and a disabled mirror is turned into a
     // normal output for that one head by the group reconcile that follows.
     QSet<WOutput *> statelessMirrors;
-    if (m_mode == Mode::Copy) {
-        for (const auto &state : std::as_const(states)) {
+    bool disabledLayoutOutput = false;
+    bool hasEnabledLayoutOutput = false;
+    for (const auto &state : std::as_const(states)) {
+        if (m_mode == Mode::Copy) {
             Output *outputObject = outputFor(state.output);
-            if (!outputObject || outputObject->isSource()
-                || !isEffectiveMirrorUuid(outputObject->uuid())) {
+            if (outputObject && !outputObject->isSource()
+                && isEffectiveMirrorUuid(outputObject->uuid())) {
+                statelessMirrors.insert(state.output);
                 continue;
             }
-            statelessMirrors.insert(state.output);
+        }
+        if (!state.enabled) {
+            disabledLayoutOutput |= state.output->isEnabled();
+            continue;
+        }
+        hasEnabledLayoutOutput = true;
+        if (restoredFromSavedConfig) {
+            continue;
+        }
+        // Client-submitted positions are normalized layout coordinates.
+        // Reuse the origin position retained from the last normalization when
+        // the head stayed where it was; otherwise translate the requested
+        // layout position back into origin space.
+        const QPoint statePos(state.x, state.y);
+        const auto currentPos = layout ? layout->position(state.output) : std::nullopt;
+        if (currentPos && *currentPos == statePos
+            && m_originPositions.contains(state.output)
+            && m_originPositions.value(state.output) == *currentPos + m_layoutOrigin) {
+            originPositions.insert(state.output, m_originPositions.value(state.output));
+        } else {
+            originPositions.insert(state.output, statePos + m_layoutOrigin);
+        }
+    }
+
+    QPoint layoutOrigin = m_layoutOrigin;
+    if ((restoredFromSavedConfig || disabledLayoutOutput) && hasEnabledLayoutOutput) {
+        bool hasOrigin = false;
+        for (const auto &state : std::as_const(states)) {
+            if (!state.enabled || statelessMirrors.contains(state.output)) {
+                continue;
+            }
+            const QPoint originPos = originPositions.value(
+                state.output, QPoint(state.x, state.y) + m_layoutOrigin);
+            if (!hasOrigin) {
+                layoutOrigin = originPos;
+                hasOrigin = true;
+            } else {
+                layoutOrigin.setX(std::min(layoutOrigin.x(), originPos.x()));
+                layoutOrigin.setY(std::min(layoutOrigin.y(), originPos.y()));
+            }
+        }
+        if (hasOrigin) {
+            for (auto &state : states) {
+                if (!state.enabled || statelessMirrors.contains(state.output)) {
+                    continue;
+                }
+                const QPoint originPos = originPositions.value(
+                    state.output, QPoint(state.x, state.y) + m_layoutOrigin);
+                state.x = originPos.x() - layoutOrigin.x();
+                state.y = originPos.y() - layoutOrigin.y();
+            }
         }
     }
 
     m_pendingOutputConfig.states = states;
     m_pendingOutputConfig.statelessMirrors = statelessMirrors;
+    m_pendingOutputConfig.originPositions = originPositions;
+    m_pendingOutputConfig.layoutOrigin = layoutOrigin;
     m_pendingOutputConfig.pendingCommits = 0;
     m_pendingOutputConfig.allSuccess = true;
 
@@ -2556,13 +2689,11 @@ void OutputManager::answerPendingConfiguration(bool ok)
         return;
     }
 
+    auto *layout = m_rootContainer ? m_rootContainer->outputLayout() : nullptr;
+    const int layoutOutputCount = ok && layout ? layout->outputs().size() : 0;
+
     if (ok) {
         storeSingleOutputConfig();
-
-        const auto enabledOutputCount = std::count_if(
-            m_pendingOutputConfig.states.cbegin(),
-            m_pendingOutputConfig.states.cend(),
-            [](const WOutputState &state) { return state.enabled; });
 
         for (const WOutputState &state : std::as_const(m_pendingOutputConfig.states)) {
             auto *output = outputFor(state.output);
@@ -2573,18 +2704,36 @@ void OutputManager::answerPendingConfiguration(bool ok)
                 onScreenEnabled(output);
             }
 
-            auto *outputConfig = output->config();
             const bool statelessMirror =
                 m_pendingOutputConfig.statelessMirrors.contains(state.output);
-            const bool preservePosition = state.enabled && enabledOutputCount == 1;
+            auto *outputConfig = output->config();
+            QPoint originPos;
+            if (state.enabled && !statelessMirror) {
+                const QPoint statePos(state.x, state.y);
+                originPos = m_pendingOutputConfig.originPositions.value(
+                    state.output, statePos + m_pendingOutputConfig.layoutOrigin);
+                if (layoutOutputCount == 1) {
+                    // Reduced to a single layout output: keep the persisted
+                    // multi-screen position, only the layout position moves.
+                    if (configurationReady(outputConfig) && outputConfigHasPosition(outputConfig))
+                        originPos = outputConfigPosition(outputConfig);
+                    // No re-anchoring for a sole output: the client's requested
+                    // layout position wins while the saved position stays as is.
+                    m_layoutOrigin = originPos - statePos;
+                    m_originPositions.clear();
+                    m_originPositions.insert(state.output, originPos);
+                }
+            }
+
             if (!state.enabled || !outputConfig) {
                 continue;
             }
             // A stateless mirror is not in the layout, so its position is
             // meaningless and must not be persisted from the submitted state.
-            if (!preservePosition && !statelessMirror) {
-                outputConfig->setX(state.x);
-                outputConfig->setY(state.y);
+            // A single layout output also keeps its saved multi-screen
+            // coordinate; the normalized layout position is applied separately.
+            if (!statelessMirror && layoutOutputCount > 1) {
+                setOutputConfigPosition(outputConfig, originPos);
             }
             // A pending state may omit the mode (meaning "leave it alone");
             // never persist a zero size in that case.
@@ -2606,6 +2755,10 @@ void OutputManager::answerPendingConfiguration(bool ok)
             outputConfig->setScale(state.scale);
             outputConfig->setAdaptiveSyncEnabled(state.adaptiveSyncEnabled);
         }
+    }
+
+    if (ok && layoutOutputCount != 1) {
+        applyNormalizedLayout(m_pendingOutputConfig.originPositions);
     }
 
     if (m_pendingOutputConfig.protocol)
@@ -2668,6 +2821,7 @@ bool OutputManager::restoreConfiguredSingleOutput(const QList<SurfaceWrapper *> 
         }
     }
 
+    applyNormalizedLayout();
     m_rootContainer->setPrimaryOutput(singleOutput, updatePrimaryOutputConfig);
     m_rootContainer->moveSurfacesToOutput(surfaces, singleOutput, nullptr);
     return true;
