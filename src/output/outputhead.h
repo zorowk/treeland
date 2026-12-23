@@ -26,6 +26,9 @@ class WOutputLayer;
 class WQuickTextureProxy;
 WAYLIB_SERVER_END_NAMESPACE
 
+WAYLIB_SERVER_USE_NAMESPACE
+
+class LogicalOutput;
 class OutputConfig;
 class QQmlEngine;
 class QQuickItem;
@@ -38,6 +41,8 @@ class OutputHead : public QObject
     Q_OBJECT
     Q_PROPERTY(QJSValue rotationOutputHandler READ rotationOutputHandler
                    WRITE setRotationOutputHandler NOTIFY rotationOutputHandlerChanged)
+    Q_PROPERTY(bool source READ isSource CONSTANT FINAL)
+    Q_PROPERTY(QObject* logicalOutput READ logicalOutput CONSTANT FINAL)
 
 public:
     enum class Type
@@ -65,6 +70,9 @@ public:
     QString uuid() const;
     bool isSource() const;
     bool isMirror() const;
+    OutputHead *sourceHead() const;
+    QObject *logicalOutput() const;
+    LogicalOutput *sourceOutput() const;
 
     void invalidate();
 
@@ -100,6 +108,7 @@ private:
     std::pair<WOutputViewport *, QQuickItem *> outputItemProperties() const;
 
     Type m_type;
+    QPointer<OutputHead> m_sourceHead;
     QPointer<WOutput> m_woutput;
     WOutputItem *m_item = nullptr;
     WOutputViewport *m_outputViewport = nullptr;

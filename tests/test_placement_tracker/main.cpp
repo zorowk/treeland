@@ -334,7 +334,7 @@ private Q_SLOTS:
                 }
             }
             LogicalOutput *outputObj = server->getOutput(output);
-            if (!output->isEnabled() || !outputObj || !outputObj->isSource())
+            if (!output->isEnabled() || !outputObj || !outputObj->head()->isSource())
                 return;
             auto *layout = server->rootSurfaceContainer()->outputLayout();
             if (output->renderer() && layout && !layout->outputs().contains(output))
@@ -993,7 +993,7 @@ private Q_SLOTS:
 
         LogicalOutput *mirror = nullptr;
         for (LogicalOutput *out : std::as_const(root->outputs())) {
-            if (out && !out->isSource()) {
+            if (out && !out->head()->isSource()) {
                 mirror = out;
                 break;
             }

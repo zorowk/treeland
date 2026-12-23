@@ -233,7 +233,7 @@ void RootSurfaceContainer::removeOutput(LogicalOutput *output)
     LogicalOutput *target = m_primaryOutput.data();
     if (!target) {
         for (LogicalOutput *candidate : std::as_const(m_outputModel->objects())) {
-            if (candidate && candidate->isSource()) {
+            if (candidate && candidate->head()->isSource()) {
                 target = candidate;
                 break;
             }
@@ -564,7 +564,7 @@ void RootSurfaceContainer::placeCursorOnPrimaryOutput()
 
 bool RootSurfaceContainer::isActiveLayoutOutput(const LogicalOutput *output) const
 {
-    if (!output || !output->isSource() || !m_outputLayout)
+    if (!output || !output->head()->isSource() || !m_outputLayout)
         return false;
     auto *native = output->output();
     return native && native->isEnabled()

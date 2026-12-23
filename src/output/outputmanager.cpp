@@ -256,8 +256,8 @@ void OutputManager::setPrimaryOutput(LogicalOutput *output, bool updateDconfig)
     if (updateDconfig && output)
         m_config->setPrimaryOutputId(output->getOutputId());
 
-    if (output && !output->isSource())
-        output = output->proxyOutput();
+    if (output && !output->head()->isSource())
+        output = output->head()->sourceOutput();
 
     m_rootContainer->setPrimaryOutput(output);
 }
@@ -580,7 +580,7 @@ void OutputManager::updateModeFromGroups(const QList<OutputGroupRuntime> &groups
         }
         for (const auto &mirrorUuid : group.mirrorUuids) {
             LogicalOutput *mirror = findOutputByUuid(mirrorUuid);
-            if (mirror && !mirror->isSource()) {
+            if (mirror && !mirror->head()->isSource()) {
                 copyActive = true;
                 break;
             }
@@ -653,7 +653,7 @@ void OutputManager::processOutputAdded(WOutput *output)
                 continue;
             }
             LogicalOutput *source = findOutputByUuid(group.sourceUuid);
-            if (source && source->isSource()) {
+            if (source && source->head()->isSource()) {
                 createAndRegisterMirrorOutput(output, source);
                 if (configurationReady(m_config)
                     && m_config->primaryOutputId() == outputId
@@ -868,7 +868,7 @@ void OutputManager::finishInitialOutputScanIfReady()
             }
 
             LogicalOutput *source = findOutputByUuid(mirrorIt.value());
-            if (source && source->isSource()) {
+            if (source && source->head()->isSource()) {
                 createAndRegisterMirrorOutput(woutput, source);
             } else {
                 const bool configReady = configurationReady(outputConfig);
@@ -889,12 +889,12 @@ void OutputManager::finishInitialOutputScanIfReady()
         primaryOutput = findOutputById(singleOutputId);
     } else {
         LogicalOutput *configured = findOutputById(m_config->primaryOutputId());
-        if (configured && configured->isSource() && configured->output()
+        if (configured && configured->head()->isSource() && configured->output()
             && configured->output()->isEnabled()) {
             primaryOutput = configured;
-        } else if (configured && !configured->isSource()) {
-            LogicalOutput *proxy = configured->proxyOutput();
-            if (proxy && proxy->isSource() && proxy->output() && proxy->output()->isEnabled()) {
+        } else if (configured && !configured->head()->isSource()) {
+            LogicalOutput *proxy = configured->head()->sourceOutput();
+            if (proxy && proxy->head()->isSource() && proxy->output() && proxy->output()->isEnabled()) {
                 primaryOutput = proxy;
                 m_mirrorDelegatedPrimaryId = configured->getOutputId();
             }
@@ -902,7 +902,7 @@ void OutputManager::finishInitialOutputScanIfReady()
         if (!primaryOutput) {
             for (const auto &sourceUuid : std::as_const(desiredSources)) {
                 LogicalOutput *candidate = findOutputByUuid(sourceUuid);
-                if (candidate && candidate->isSource() && candidate->output()
+                if (candidate && candidate->head()->isSource() && candidate->output()
                     && candidate->output()->isEnabled()) {
                     primaryOutput = candidate;
                     break;
@@ -914,7 +914,7 @@ void OutputManager::finishInitialOutputScanIfReady()
         }
         if (!primaryOutput) {
             for (auto *candidate : std::as_const(m_outputs)) {
-                if (candidate && candidate->isSource()) {
+                if (candidate && candidate->head()->isSource()) {
                     primaryOutput = candidate;
                     break;
                 }
@@ -1043,7 +1043,7 @@ QList<LogicalOutput *> OutputManager::activeLayoutOutputs() const
     QList<LogicalOutput *> active;
     auto *layout = m_rootContainer ? m_rootContainer->outputLayout() : nullptr;
     for (LogicalOutput *output : m_outputs) {
-        if (!output || !output->isSource())
+        if (!output || !output->head()->isSource())
             continue;
         auto *native = output->output();
         if (!native)
@@ -1191,7 +1191,7 @@ void OutputManager::movePrimaryOutputAwayFrom(const LogicalOutput *output)
             continue;
         }
         if (auto *candidate = outputFor(o);
-            candidate && candidate->isSource()) {
+            candidate && candidate->head()->isSource()) {
             setPrimaryOutput(candidate);
             return;
         }
@@ -1213,7 +1213,7 @@ void OutputManager::removeFromRootContainer(LogicalOutput *output)
         return;
     }
 
-    const bool layoutExpected = output->isSource()
+    const bool layoutExpected = output->head()->isSource()
         && (output->output()->isEnabled()
             || m_powerOffOutputs.contains(output->output()->handle()));
     if (!inRoot || inLayout != layoutExpected) {
@@ -1378,7 +1378,7 @@ void OutputManager::restoreOutputConfig(WAYLIB_SERVER_NAMESPACE::WOutput *output
     auto publish = qScopeGuard([this, guardedOutput] {
         publishOutput(guardedOutput);
     });
-    if (!outputObject || !outputObject->isSource()) {
+    if (!outputObject || !outputObject->head()->isSource()) {
         return;
     }
 
@@ -1580,7 +1580,7 @@ LogicalOutput *OutputManager::outputAtCursor() const
 {
     const QPoint cursorPosition = QCursor::pos();
     for (auto *output : std::as_const(m_outputs)) {
-        if (!output || !output->isSource() || !output->outputItem())
+        if (!output || !output->head()->isSource() || !output->outputItem())
             continue;
         const QRectF geometry(output->outputItem()->position(), output->outputItem()->size());
         if (geometry.contains(cursorPosition)) {
@@ -1606,7 +1606,7 @@ void OutputManager::enableAllOutputs()
         }
 
         if (auto *layout = m_rootContainer->outputLayout();
-            output->isSource()
+            output->head()->isSource()
             && layout
             && !layout->outputs().contains(output->output())) {
             layout->autoAdd(output->output());
@@ -1719,7 +1719,7 @@ LogicalOutput *OutputManager::convertMirrorToNormal(int index)
     }
 
     LogicalOutput *output = m_outputs.at(index);
-    if (!output || !output->output() || output->isSource()) {
+    if (!output || !output->output() || output->head()->isSource()) {
         return output;
     }
 
@@ -1828,11 +1828,11 @@ void OutputManager::applyOutputGroups()
         }
 
         const auto mirrorIt = desiredMirrors.constFind(output->uuid());
-        if (!output->isSource()) {
+        if (!output->head()->isSource()) {
             LogicalOutput *desiredSource = mirrorIt == desiredMirrors.cend()
                 ? nullptr
                 : findOutputByUuid(mirrorIt.value());
-            if (desiredSource && output->proxyOutput() == desiredSource) {
+            if (desiredSource && output->head()->sourceOutput() == desiredSource) {
                 continue;
             }
 
@@ -1853,7 +1853,7 @@ void OutputManager::applyOutputGroups()
             source->enable();
         }
         if (auto *layout = m_rootContainer->outputLayout();
-            source->isSource()
+            source->head()->isSource()
             && source->output()->isEnabled()
             && layout
             && !layout->outputs().contains(source->output())) {
@@ -1865,7 +1865,7 @@ void OutputManager::applyOutputGroups()
     // already kept are not touched again.
     for (int i = 0; i < m_outputs.size(); ++i) {
         LogicalOutput *output = m_outputs.at(i);
-        if (!output || !output->output() || !output->isSource()) {
+        if (!output || !output->output() || !output->head()->isSource()) {
             continue;
         }
 
@@ -1915,12 +1915,12 @@ void OutputManager::applyOutputGroups()
     // the loops above replace output objects and the container may still hold
     // the one it removed.
     QPointer<LogicalOutput> primary = m_rootContainer->primaryOutput();
-    if (!primary || !m_outputs.contains(primary) || !primary->isSource()) {
+    if (!primary || !m_outputs.contains(primary) || !primary->head()->isSource()) {
         const auto surfaces = primary ? workspaceSurfaces(primary) : QList<SurfaceWrapper *>();
         LogicalOutput *fallback = findOutputByUuid(desiredSources.value(0));
         if (!fallback) {
             for (auto *candidate : std::as_const(m_outputs)) {
-                if (candidate && candidate->isSource()) {
+                if (candidate && candidate->head()->isSource()) {
                     fallback = candidate;
                     break;
                 }
@@ -1942,9 +1942,9 @@ void OutputManager::applyOutputGroups()
     if (!desiredPrimaryId.isEmpty()) {
         LogicalOutput *desiredPrimary = findOutputById(desiredPrimaryId);
         if (desiredPrimary && desiredPrimary->output() && desiredPrimary->output()->isEnabled()) {
-            if (!desiredPrimary->isSource()) {
-                LogicalOutput *groupSource = desiredPrimary->proxyOutput();
-                if (groupSource && groupSource->isSource() && groupSource->output()
+            if (!desiredPrimary->head()->isSource()) {
+                LogicalOutput *groupSource = desiredPrimary->head()->sourceOutput();
+                if (groupSource && groupSource->head()->isSource() && groupSource->output()
                     && groupSource->output()->isEnabled()) {
                     if (m_mirrorDelegatedPrimaryId.isEmpty()) {
                         m_mirrorDelegatedPrimaryId = desiredPrimaryId;
@@ -2002,14 +2002,14 @@ void OutputManager::restoreExtensionModeFromConfig()
 
         outputObject->enable();
         if (auto *layout = m_rootContainer->outputLayout();
-            outputObject->isSource()
+            outputObject->head()->isSource()
             && outputObject->output()->isEnabled()
             && layout
             && !layout->outputs().contains(outputObject->output())) {
             layout->autoAdd(outputObject->output());
         }
 
-        if (outputObject->isSource() && configurationReady(outputObject->config())) {
+        if (outputObject->head()->isSource() && configurationReady(outputObject->config())) {
             restoreExtensionOutput(outputObject);
         }
     }
@@ -2030,7 +2030,7 @@ void OutputManager::restoreExtensionModeFromConfig()
 void OutputManager::restoreExtensionOutput(LogicalOutput *outputObject)
 {
     if (!outputObject || !outputObject->output()
-        || !outputObject->isSource()
+        || !outputObject->head()->isSource()
         || !m_outputs.contains(outputObject)) {
         return;
     }
@@ -2326,7 +2326,7 @@ void OutputManager::testOrApplyConfiguration(WOutputManagerV1 *protocol,
     for (const auto &state : std::as_const(states)) {
         if (m_mode == Mode::Copy) {
             LogicalOutput *outputObject = outputFor(state.output);
-            if (outputObject && !outputObject->isSource()
+            if (outputObject && !outputObject->head()->isSource()
                 && isEffectiveMirrorUuid(outputObject->uuid())) {
                 statelessMirrors.insert(state.output);
                 continue;

@@ -115,6 +115,7 @@ void OutputHead::createMirrorItem(OutputHead *proxy, QQmlEngine *engine,
 {
     if (!proxy || !engine)
         return;
+    m_sourceHead = proxy;
     QQmlComponent delegate(engine, "Treeland", "MirrorOutput");
     QObject *obj = delegate.createWithInitialProperties(
         {
@@ -191,6 +192,21 @@ bool OutputHead::isSource() const
 bool OutputHead::isMirror() const
 {
     return m_type == Type::Mirror;
+}
+
+OutputHead *OutputHead::sourceHead() const
+{
+    return m_sourceHead;
+}
+
+QObject *OutputHead::logicalOutput() const
+{
+    return parent();
+}
+
+LogicalOutput *OutputHead::sourceOutput() const
+{
+    return m_sourceHead ? qobject_cast<LogicalOutput *>(m_sourceHead->logicalOutput()) : nullptr;
 }
 
 std::pair<WOutputViewport *, QQuickItem *> OutputHead::outputItemProperties() const
@@ -407,12 +423,11 @@ void OutputHead::updateOutputHardwareLayers()
     if (m_invalidated || !m_outputViewport)
         return;
 
-    auto *sourceOutput = qobject_cast<LogicalOutput *>(parent());
-    LogicalOutput *source = sourceOutput ? sourceOutput->proxyOutput() : nullptr;
-    if (!source || !source->screenViewport())
+    OutputHead *sourceHead = m_sourceHead;
+    if (!sourceHead || !sourceHead->screenViewport())
         return;
 
-    auto *viewportPrimary = source->screenViewport();
+    auto *viewportPrimary = sourceHead->screenViewport();
     auto copyOutput = outputItemProperties();
     const auto layers = viewportPrimary->hardwareLayers();
     for (auto *layer : layers) {

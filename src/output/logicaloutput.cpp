@@ -28,6 +28,7 @@
 #include <woutputhelper.h>
 #include <woutputitem.h>
 #include <woutputlayout.h>
+#include <woutputrenderwindow.h>
 #include <woutputviewport.h>
 #include <wsurfaceitem.h>
 #include <wxdgpopupsurface.h>
@@ -54,7 +55,6 @@ QString LogicalOutput::getOutputId()
 LogicalOutput *LogicalOutput::create(WOutput *output, QQmlEngine *engine, QObject *parent)
 {
     auto *o = new LogicalOutput(output, parent);
-    o->m_type = Type::Source;
     o->m_head = new OutputHead(output, OutputHead::Type::Source, o);
     o->m_head->createSourceItem(engine, o);
 
@@ -106,9 +106,7 @@ LogicalOutput *LogicalOutput::createMirror(WOutput *output,
                                            QObject *parent)
 {
     auto *o = new LogicalOutput(output, parent);
-    o->m_type = Type::Mirror;
     o->m_head = new OutputHead(output, OutputHead::Type::Mirror, o);
-    o->m_proxy = sourceHead ? qobject_cast<LogicalOutput *>(sourceHead->parent()) : nullptr;
     o->m_head->createMirrorItem(sourceHead, engine, o);
     return o;
 }
@@ -139,11 +137,6 @@ LogicalOutput::~LogicalOutput()
 
     delete m_head;
     m_head = nullptr;
-}
-
-bool LogicalOutput::isSource() const
-{
-    return m_type == Type::Source;
 }
 
 OutputHead *LogicalOutput::head() const
@@ -516,11 +509,6 @@ void LogicalOutput::invalidate()
 WOutputItem *LogicalOutput::outputItem() const
 {
     return m_head ? m_head->outputItem() : nullptr;
-}
-
-LogicalOutput *LogicalOutput::proxyOutput() const
-{
-    return m_proxy;
 }
 
 void LogicalOutput::arrangeLayerSurfaces()

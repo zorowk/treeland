@@ -54,15 +54,9 @@ class LogicalOutput : public SurfaceListModel
     Q_PROPERTY(SurfaceListModel* minimizedSurfaces READ minimizedSurfaces NOTIFY minimizedSurfacesChanged FINAL)
     Q_PROPERTY(WOutputViewport* screenViewport READ screenViewport CONSTANT)
     Q_PROPERTY(OutputConfig* config READ config NOTIFY configChanged FINAL)
-    Q_PROPERTY(bool source READ isSource CONSTANT FINAL)
+    Q_PROPERTY(OutputHead* head READ head CONSTANT FINAL)
 
 public:
-    enum class Type
-    {
-        Source,
-        Mirror
-    };
-
     enum class ArrangeReason
     {
         InitialPlacement,
@@ -95,7 +89,6 @@ public:
     explicit LogicalOutput(WOutput *output, QObject *parent = nullptr);
     ~LogicalOutput() override;
 
-    bool isSource() const;
     OutputHead *head() const;
 
     void addSurface(SurfaceWrapper *surface) override;
@@ -153,8 +146,6 @@ public:
 
     OutputConfig* config() const;
     QString uuid() const;
-    LogicalOutput *proxyOutput() const;
-
     void adjustToOutputBounds(QPointF &pos,
                               const QRectF &normalGeo,
                               const QRectF &outputRect) const;
@@ -245,8 +236,6 @@ private:
     void clearPopupCache(SurfaceWrapper *surface);
     void handleHeadGeometryApplied(const QSize &previousItemSize);
 
-    Type m_type;
-    LogicalOutput *m_proxy = nullptr;
     QPointer<QQuickItem> m_debugMenuBar;
     QPointer<OutputHead> m_head;
 

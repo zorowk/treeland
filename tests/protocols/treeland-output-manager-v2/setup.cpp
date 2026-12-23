@@ -81,7 +81,7 @@ extern "C" void protocol_test_enter_copy_mode(void *data)
         return;
 
     for (LogicalOutput *output : root->outputs()) {
-        if (output && !output->isSource()) {
+        if (output && !output->head()->isSource()) {
             *ok = 1;
             return;
         }
@@ -108,7 +108,7 @@ extern "C" void protocol_test_leave_copy_mode(void *data)
         return;
 
     for (LogicalOutput *output : outputs) {
-        if (!output || !output->isSource() || !output->output() || !output->output()->isEnabled())
+        if (!output || !output->head()->isSource() || !output->output() || !output->output()->isEnabled())
             return;
     }
     *ok = 1;

@@ -48,11 +48,11 @@ output_group_server_state readState(WaylandServer *server)
         snprintf(state.uuids[i], OUTPUT_GROUP_TEST_MAX_NAME, "%s", output->uuid().toUtf8().constData());
         snprintf(state.names[i], OUTPUT_GROUP_TEST_MAX_NAME, "%s", output->output()->name().toUtf8().constData());
         state.is_enabled[i] = output->output()->isEnabled() ? 1 : 0;
-        state.is_source[i] = output->isSource() ? 1 : 0;
-        state.is_copy[i] = output->isSource() ? 0 : 1;
+        state.is_source[i] = output->head()->isSource() ? 1 : 0;
+        state.is_copy[i] = output->head()->isSource() ? 0 : 1;
         if (state.is_copy[i]) {
             for (int j = 0; j < state.output_count; ++j) {
-                if (outputs.at(j) == output->proxyOutput())
+                if (outputs.at(j) == output->head()->sourceOutput())
                     state.proxy_index[i] = j;
             }
         }

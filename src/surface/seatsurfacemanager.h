@@ -44,7 +44,7 @@ public:
             SurfaceWrapper::TileMode::None; ///< Edge-tiling mode detected during move
         bool edgeTilePreviewActive = false; ///< Whether the edge-tiling preview is activated
         bool edgeTileInnerBorder = false;   ///< Whether the detected edge is shared with an adjacent output (inner edge)
-        Output *detectedTileOutput = nullptr;  ///< The output on which the edge was detected (for cross-screen preview updates)
+        LogicalOutput *detectedTileOutput = nullptr;  ///< The output on which the edge was detected (for cross-screen preview updates)
         SurfaceWrapper::State initialState =
             SurfaceWrapper::State::Normal;  ///< Surface state before de-tiling at drag start
         SurfaceWrapper::TileMode initialTileMode =

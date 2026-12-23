@@ -234,9 +234,9 @@ private Q_SLOTS:
 
         QCOMPARE(out1->getOutputId(), QStringLiteral("HEADLESS-1"));
         QCOMPARE(out2->getOutputId(), QStringLiteral("HEADLESS-2"));
-        QVERIFY(out1->isSource());
-        QVERIFY(!out2->isSource());
-        QCOMPARE(out2->proxyOutput(), out1);
+        QVERIFY(out1->head()->isSource());
+        QVERIFY(!out2->head()->isSource());
+        QCOMPARE(out2->head()->sourceOutput(), out1);
         QVERIFY(layout->outputs().contains(out1->output()));
         QVERIFY(!layout->outputs().contains(out2->output()));
         QCOMPARE(root->primaryOutput(), out1);
@@ -291,8 +291,8 @@ private Q_SLOTS:
         QTRY_COMPARE_WITH_TIMEOUT(outputManager->outputs().size(), beforeOutputs + 1, 10s);
         LogicalOutput *added = outputManager->findOutputByUuid(QString::fromLatin1(kUuid3));
         QVERIFY(added);
-        QVERIFY(!added->isSource());
-        QCOMPARE(added->proxyOutput(), out1);
+        QVERIFY(!added->head()->isSource());
+        QCOMPARE(added->head()->sourceOutput(), out1);
         QVERIFY(root->outputLayout());
         QVERIFY(!root->outputLayout()->outputs().contains(wout));
         QCOMPARE(rowsInsertedSpy.count(), 1);
@@ -396,9 +396,9 @@ private Q_SLOTS:
             [&]() {
                 LogicalOutput *promoted = outputManager->findOutputByUuid(QString::fromLatin1(kUuid5));
                 LogicalOutput *currentOut2 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid2));
-                return promoted && promoted->isSource()
-                    && currentOut2 && !currentOut2->isSource()
-                    && currentOut2->proxyOutput() == promoted
+                return promoted && promoted->head()->isSource()
+                    && currentOut2 && !currentOut2->head()->isSource()
+                    && currentOut2->head()->sourceOutput() == promoted
                     && layout->outputs().contains(promoted->output())
                     && !layout->outputs().contains(currentOut2->output());
             }(),
@@ -436,7 +436,7 @@ private Q_SLOTS:
 
         LogicalOutput *added = outputManager->outputFor(wout);
         QVERIFY(added);
-        QVERIFY(added->isSource());
+        QVERIFY(added->head()->isSource());
         QVERIFY(wout->isEnabled());
         // Only a direct initial commit (not staged next-frame extraState) updates
         // physical scale and orientation synchronously during outputAdded.
@@ -487,8 +487,8 @@ private Q_SLOTS:
 
         LogicalOutput *source = outputManager->findOutputByUuid(out1Uuid);
         LogicalOutput *mirror = outputManager->findOutputByUuid(out2Uuid);
-        QVERIFY(source && source->isSource() && source->output());
-        QVERIFY(mirror && !mirror->isSource() && mirror->output());
+        QVERIFY(source && source->head()->isSource() && source->output());
+        QVERIFY(mirror && !mirror->head()->isSource() && mirror->output());
 
         QVERIFY(layout->outputs().contains(source->output()));
         QVERIFY(!layout->outputs().contains(mirror->output()));
@@ -511,7 +511,7 @@ private Q_SLOTS:
         QVERIFY(groupManager->dissolveGroup(groupName));
         QTRY_COMPARE_WITH_TIMEOUT(outputManager->mode(), OutputManager::Mode::Extension, 5s);
         LogicalOutput *restoredOut2 = outputManager->findOutputByUuid(out2Uuid);
-        QVERIFY(restoredOut2 && restoredOut2->isSource() && restoredOut2->output());
+        QVERIFY(restoredOut2 && restoredOut2->head()->isSource() && restoredOut2->output());
         QTRY_VERIFY_WITH_TIMEOUT(layout->outputs().contains(restoredOut2->output()), 5s);
     }
 
@@ -568,15 +568,15 @@ private Q_SLOTS:
         QTRY_COMPARE_WITH_TIMEOUT(outputManager->mode(), OutputManager::Mode::Copy, 5s);
         LogicalOutput *source3 = outputManager->findOutputByUuid(out3Uuid);
         LogicalOutput *mirror1 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid1));
-        QVERIFY(source3 && source3->isSource());
-        QVERIFY(mirror1 && !mirror1->isSource());
+        QVERIFY(source3 && source3->head()->isSource());
+        QVERIFY(mirror1 && !mirror1->head()->isSource());
         QCOMPARE(root->primaryOutput(), source3);
         QVERIFY(server->globalConfig()->primaryOutputId().isEmpty());
 
         QVERIFY(groupManager->dissolveGroup(group0));
         QTRY_COMPARE_WITH_TIMEOUT(outputManager->mode(), OutputManager::Mode::Extension, 5s);
         LogicalOutput *restored1 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid1));
-        QVERIFY(restored1 && restored1->isSource());
+        QVERIFY(restored1 && restored1->head()->isSource());
         QCOMPARE(root->primaryOutput(), restored1);
         QVERIFY(server->globalConfig()->primaryOutputId().isEmpty());
 
@@ -593,8 +593,8 @@ private Q_SLOTS:
 
         source3 = outputManager->findOutputByUuid(out3Uuid);
         mirror1 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid1));
-        QVERIFY(source3 && source3->isSource());
-        QVERIFY(mirror1 && !mirror1->isSource());
+        QVERIFY(source3 && source3->head()->isSource());
+        QVERIFY(mirror1 && !mirror1->head()->isSource());
         QCOMPARE(root->primaryOutput(), source3);
         QCOMPARE(server->globalConfig()->primaryOutputId(), out1Id);
 
@@ -602,7 +602,7 @@ private Q_SLOTS:
         QVERIFY(groupManager->dissolveGroup(groupA));
         QTRY_COMPARE_WITH_TIMEOUT(outputManager->mode(), OutputManager::Mode::Extension, 5s);
         restored1 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid1));
-        QVERIFY(restored1 && restored1->isSource());
+        QVERIFY(restored1 && restored1->head()->isSource());
         QCOMPARE(root->primaryOutput(), restored1);
         QCOMPARE(server->globalConfig()->primaryOutputId(), out1Id);
 
@@ -623,7 +623,7 @@ private Q_SLOTS:
             [&]() {
                 LogicalOutput *curr1 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid1));
                 LogicalOutput *curr2 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid2));
-                return curr1 && curr1->isSource() && curr2 && !curr2->isSource();
+                return curr1 && curr1->head()->isSource() && curr2 && !curr2->head()->isSource();
             }(),
             5s);
         QCOMPARE(outputManager->mode(), OutputManager::Mode::Copy);
@@ -719,9 +719,9 @@ private Q_SLOTS:
                 LogicalOutput *c1 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid1));
                 LogicalOutput *c3 = outputManager->findOutputByUuid(out3Uuid);
                 LogicalOutput *c4 = outputManager->findOutputByUuid(out4Uuid);
-                return c4 && c4->isSource()
-                    && c1 && !c1->isSource() && c1->proxyOutput() == c4
-                    && c3 && !c3->isSource() && c3->proxyOutput() == c4;
+                return c4 && c4->head()->isSource()
+                    && c1 && !c1->head()->isSource() && c1->head()->sourceOutput() == c4
+                    && c3 && !c3->head()->isSource() && c3->head()->sourceOutput() == c4;
             }(),
             5s);
         QCOMPARE(root->primaryOutput(), outputManager->findOutputByUuid(out4Uuid));
@@ -741,8 +741,8 @@ private Q_SLOTS:
             [&]() {
                 LogicalOutput *c1 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid1));
                 LogicalOutput *c3 = outputManager->findOutputByUuid(out3Uuid);
-                return c3 && c3->isSource()
-                    && c1 && !c1->isSource() && c1->proxyOutput() == c3;
+                return c3 && c3->head()->isSource()
+                    && c1 && !c1->head()->isSource() && c1->head()->sourceOutput() == c3;
             }(),
             5s);
         QCOMPARE(root->primaryOutput(), outputManager->findOutputByUuid(out3Uuid));
@@ -760,9 +760,9 @@ private Q_SLOTS:
                 LogicalOutput *c1 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid1));
                 LogicalOutput *c3 = outputManager->findOutputByUuid(out3Uuid);
                 LogicalOutput *c4 = outputManager->findOutputByUuid(out4Uuid);
-                return c4 && c4->isSource()
-                    && c1 && !c1->isSource() && c1->proxyOutput() == c4
-                    && c3 && !c3->isSource() && c3->proxyOutput() == c4;
+                return c4 && c4->head()->isSource()
+                    && c1 && !c1->head()->isSource() && c1->head()->sourceOutput() == c4
+                    && c3 && !c3->head()->isSource() && c3->head()->sourceOutput() == c4;
             }(),
             5s);
         QCOMPARE(root->primaryOutput(), outputManager->findOutputByUuid(out4Uuid));
@@ -778,8 +778,8 @@ private Q_SLOTS:
             [&]() {
                 LogicalOutput *c1 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid1));
                 LogicalOutput *c3 = outputManager->findOutputByUuid(out3Uuid);
-                return c3 && c3->isSource()
-                    && c1 && !c1->isSource() && c1->proxyOutput() == c3;
+                return c3 && c3->head()->isSource()
+                    && c1 && !c1->head()->isSource() && c1->head()->sourceOutput() == c3;
             }(),
             5s);
         QCOMPARE(root->primaryOutput(), outputManager->findOutputByUuid(out3Uuid));
@@ -793,7 +793,7 @@ private Q_SLOTS:
         QTRY_COMPARE_WITH_TIMEOUT(outputManager->outputs().size(), 2, 10s);
         QTRY_COMPARE_WITH_TIMEOUT(outputManager->mode(), OutputManager::Mode::Extension, 5s);
         LogicalOutput *restored1 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid1));
-        QVERIFY(restored1 && restored1->isSource());
+        QVERIFY(restored1 && restored1->head()->isSource());
         QCOMPARE(root->primaryOutput(), restored1);
         QCOMPARE(server->globalConfig()->primaryOutputId(), out1Id);
     }
@@ -909,7 +909,7 @@ private Q_SLOTS:
         QVERIFY(!groupName.isEmpty());
         QTRY_COMPARE_WITH_TIMEOUT(outputManager->mode(), OutputManager::Mode::Copy, 5s);
         bot = outputManager->findOutputByUuid(botUuid);
-        QVERIFY(bot && bot->isSource());
+        QVERIFY(bot && bot->head()->isSource());
         QCOMPARE(layout->outputs().size(), 1);
         QCOMPARE(bot->geometry().topLeft(), QPointF(0, 0));
         QCOMPARE(cfgBot->y(), 1080LL);
@@ -919,7 +919,7 @@ private Q_SLOTS:
         QTRY_COMPARE_WITH_TIMEOUT(layout->outputs().size(), 2, 5s);
         top = outputManager->findOutputByUuid(topUuid);
         bot = outputManager->findOutputByUuid(botUuid);
-        QVERIFY(top && top->isSource() && bot && bot->isSource());
+        QVERIFY(top && top->head()->isSource() && bot && bot->head()->isSource());
         QCOMPARE(top->geometry().topLeft(), QPointF(0, 0));
         QCOMPARE(bot->geometry().topLeft(), QPointF(0, 1080));
 
