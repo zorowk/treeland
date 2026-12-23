@@ -102,6 +102,7 @@ public:
     void addOutput(LogicalOutput *output) override;
     void addOutput(LogicalOutput *output, bool addToLayout);
     void removeOutput(LogicalOutput *output) override;
+    void refreshOutput(LogicalOutput *output);
 
     // TODO(Lyn): These global move/resize interfaces should eventually be moved into the Seat
     //       object (or SeatSurfaceManager), since move/resize state is inherently per-seat.

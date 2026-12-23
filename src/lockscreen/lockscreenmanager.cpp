@@ -209,7 +209,7 @@ void LockScreenManager::setLockScreenImpl(ILockScreen *impl)
         // Mirror outputs render a TextureProxy copy of their source screen and
         // must not create their own greeter: a mirror is not in the output
         // layout, so its greeter would land at (0,0) and overlap the source.
-        if (!output->head()->isSource())
+        if (!output->sourceHead())
             continue;
         m_lockScreen->addOutput(output);
     }

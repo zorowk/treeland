@@ -135,14 +135,10 @@ private:
     bool restoreConfiguredSingleOutput(const QList<SurfaceWrapper *> &surfaces, bool updatePrimaryOutputConfig = false);
     void storeSingleOutputConfig();
     void clearSingleOutputConfig();
-    // Converts the mirror at INDEX back to a normal output. The replacement only
-    // enters the layout when the output is enabled, so a disabled output never
-    // publishes a wl_output global.
-    LogicalOutput *convertMirrorToNormal(int index);
+    void reconcileOutputGroups();
     void notifyOutputGroupsChanged();
 
     LogicalOutput *createNormalOutput(WAYLIB_SERVER_NAMESPACE::WOutput *output);
-    LogicalOutput *createCopyOutput(WAYLIB_SERVER_NAMESPACE::WOutput *output, LogicalOutput *proxy);
     OutputHead *outputHeadFor(WAYLIB_SERVER_NAMESPACE::WOutput *output) const;
     OutputHead *outputHeadByUuid(const QString &uuid) const;
     OutputHead *outputHeadById(const QString &id) const;
@@ -151,8 +147,8 @@ private:
     LogicalOutput *createAndRegisterNormalOutput(WAYLIB_SERVER_NAMESPACE::WOutput *output,
                                           bool disabledForSingleOutput,
                                           bool deferEnable = false);
-    LogicalOutput *createAndRegisterMirrorOutput(WAYLIB_SERVER_NAMESPACE::WOutput *output,
-                                          LogicalOutput *source);
+    OutputHead *createAndRegisterMirrorOutput(WAYLIB_SERVER_NAMESPACE::WOutput *output,
+                                              LogicalOutput *source);
     void connectOutputSignals(WAYLIB_SERVER_NAMESPACE::WOutput *output);
     OutputGroupMemberInfo memberInfoFor(OutputConfig *config) const;
     void updateModeFromGroups(const QList<OutputGroupRuntime> &groups);
@@ -175,6 +171,8 @@ private:
     void movePrimaryOutputAwayFrom(const LogicalOutput *output);
     void removeFromRootContainer(LogicalOutput *output);
     void removeFromRootContainer(WAYLIB_SERVER_NAMESPACE::WOutput *output);
+    void removeHeadFromLayout(WAYLIB_SERVER_NAMESPACE::WOutput *output);
+    void destroyLogicalOutput(LogicalOutput *output, LogicalOutput *surfaceTarget = nullptr);
     WAYLIB_SERVER_NAMESPACE::WOutputViewport *ownOutputViewport(
         WAYLIB_SERVER_NAMESPACE::WOutput *output) const;
     // Builds and tests the wlr_output_state for one pending output state without

@@ -3,7 +3,6 @@
 #pragma once
 
 #include "surface/surfacecontainer.h"
-#include "backlight.h"
 #include "output/outputhead.h"
 
 #include <wglobal.h>
@@ -78,11 +77,7 @@ public:
                      // unknown reason; settings remain unchanged
     };
 
-    static LogicalOutput *create(WOutput *output, QQmlEngine *engine, QObject *parent = nullptr);
-    static LogicalOutput *createMirror(WOutput *output,
-                                       OutputHead *sourceHead,
-                                       QQmlEngine *engine,
-                                       QObject *parent = nullptr);
+    static LogicalOutput *create(WOutput *output, QObject *parent = nullptr);
     static QString getOutputId(wlr_output *output);
     QString getOutputId();
 
@@ -95,11 +90,11 @@ public:
     QList<OutputHead *> heads() const;
     QList<OutputHead *> mirrorHeads() const;
     OutputHead *sourceHead() const;
-    OutputHead *addMirrorHead(OutputHead *sourceHead, WOutput *output, QQmlEngine *engine);
-    void removeHead(OutputHead *head);
-    // The head whose geometry defines this logical output (source head when
-    // present, otherwise the first mirror head while legacy mirror objects
-    // still exist).
+    OutputHead *addHead(WOutput *output);
+    void attachHead(OutputHead *head);
+    bool setSourceHead(OutputHead *head);
+    OutputHead *detachHead(OutputHead *head);
+    // The head whose geometry defines this logical output (the source head).
     OutputHead *head() const;
 
     void addSurface(SurfaceWrapper *surface) override;
@@ -178,7 +173,7 @@ public Q_SLOTS:
                         std::function<void(CommitColorResult)> resultCallback = nullptr);
 
 private:
-    void addHead(OutputHead *head, bool asSource = false);
+    void initializeHeadConnections(OutputHead *head);
 
     friend class SurfaceWrapper;
     friend class SessionOutput;
@@ -269,13 +264,7 @@ private:
     // Surfaces that already got their initial placement on this output.
     QSet<SurfaceWrapper *> m_initialPlacementDone;
 
-    std::unique_ptr<Backlight> m_backlight = nullptr;
     bool m_invalidated = false;
-    // Values last applied to the hardware, as opposed to config() which holds
-    // the persisted value that still has to be restored on start and hotplug.
-    // The negative / zero defaults mean "never applied".
-    qreal m_appliedBrightness = -1;
-    uint32_t m_appliedColorTemperature = 0;
 };
 
 Q_DECLARE_OPAQUE_POINTER(WAYLIB_SERVER_NAMESPACE::WOutputItem *)

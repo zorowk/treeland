@@ -3120,7 +3120,7 @@ void SurfaceWrapper::enterFullscreen(WOutput *targetOutput)
     if (targetOutput) {
         auto *server = WaylandServer::instance();
         auto *target = server ? server->getOutput(targetOutput) : nullptr;
-        if (target && target->head()->isSource()) {
+        if (target && target->sourceHead()) {
             if (target != m_ownsOutput)
                 setOwnsOutput(target);
         }

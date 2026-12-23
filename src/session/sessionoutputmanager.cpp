@@ -78,8 +78,12 @@ void SessionOutputManager::refresh()
         return;
 
     bool ready = true;
-    for (auto *output : m_hardware->outputs())
-        ready &= configurationReady(config(output->getOutputId()));
+    for (auto *output : m_hardware->outputs()) {
+        for (auto *head : output->heads()) {
+            if (head)
+                ready &= configurationReady(config(head->getOutputId()));
+        }
+    }
 
     if (!ready)
         return;
@@ -96,7 +100,7 @@ qreal SessionOutputManager::effectiveScale() const
 {
     qreal scale = 1.0;
     for (auto *output : m_hardware->outputs()) {
-        if (!output->head()->isSource())
+        if (!output || !output->sourceHead())
             continue;
         auto *native = output->output();
         if (native && native->isEnabled())
@@ -109,7 +113,7 @@ qreal SessionOutputManager::effectiveScale() const
 qreal SessionOutputManager::scaleAt(const QPointF &position)
 {
     for (auto *output : m_hardware->outputs()) {
-        if (!output->head()->isSource())
+        if (!output || !output->sourceHead())
             continue;
         auto *native = output->output();
         if (native && outputState(output)->geometry().contains(position))
@@ -123,7 +127,7 @@ QPointF SessionOutputManager::defaultPosition(LogicalOutput *target)
 {
     qreal x = 0;
     for (auto *output : m_hardware->outputs()) {
-        if (!output->head()->isSource())
+        if (!output || !output->sourceHead())
             continue;
         if (output == target)
             break;

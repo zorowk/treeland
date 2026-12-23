@@ -171,6 +171,26 @@ void RootSurfaceContainer::addOutput(LogicalOutput *output, bool addToLayout)
                          Qt::UniqueConnection);
 }
 
+void RootSurfaceContainer::refreshOutput(LogicalOutput *output)
+{
+    if (!output)
+        return;
+
+    if (auto *native = output->output()) {
+        QObject::connect(native,
+                         &WOutput::enabledChanged,
+                         this,
+                         &RootSurfaceContainer::onOutputEnabledChanged,
+                         Qt::UniqueConnection);
+    }
+
+    for (auto s : std::as_const(surfaces())) {
+        if (s->type() == SurfaceWrapper::Type::Layer)
+            continue;
+        updateSurfaceOutputs(s, SurfaceWrapper::OutputsUpdateReason::AddOutput);
+    }
+}
+
 void RootSurfaceContainer::onOutputEnabledChanged()
 {
     // enabledChanged() carries no argument, read the new state from the sender.
@@ -233,7 +253,7 @@ void RootSurfaceContainer::removeOutput(LogicalOutput *output)
     LogicalOutput *target = m_primaryOutput.data();
     if (!target) {
         for (LogicalOutput *candidate : std::as_const(m_outputModel->objects())) {
-            if (candidate && candidate->head()->isSource()) {
+            if (candidate && candidate->sourceHead()) {
                 target = candidate;
                 break;
             }
@@ -564,7 +584,7 @@ void RootSurfaceContainer::placeCursorOnPrimaryOutput()
 
 bool RootSurfaceContainer::isActiveLayoutOutput(const LogicalOutput *output) const
 {
-    if (!output || !output->head()->isSource() || !m_outputLayout)
+    if (!output || !output->sourceHead() || !m_outputLayout)
         return false;
     auto *native = output->output();
     return native && native->isEnabled()

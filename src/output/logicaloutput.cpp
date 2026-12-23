@@ -3,7 +3,6 @@
 
 #include <wscopedvalue.h>
 #include "output/logicaloutput.h"
-#include <QQmlEngine>
 #include "desktop/desktopenvironment.h"
 #include "session/sessionoutputmanager.h"
 
@@ -52,39 +51,11 @@ QString LogicalOutput::getOutputId()
     return native ? getOutputId(native->handle()) : QString();
 }
 
-LogicalOutput *LogicalOutput::create(WOutput *output, QQmlEngine *engine, QObject *parent)
+LogicalOutput *LogicalOutput::create(WOutput *output, QObject *parent)
 {
     auto *o = new LogicalOutput(output, parent);
-    auto *head = new OutputHead(output, o);
-    o->addHead(head, /*asSource=*/true);
-    head->createSourceItem(engine, o);
-
-    // Triggering layout updates using a queue helps reduce window jitter.
-    // When the screen scaling factor changes, the scale of WOutput is updated first,
-    // causing the size of WOutputItem to change. However, at this point, the
-    // effectiveDevicePixelRatio of QWindow has not yet been updated.
-    // This results in the size of maximized windows being updated prematurely.
-    // Xwayland windows use the effectiveDevicePixelRatio to set the surfaceSizeRatio.
-    // By updating within a queue, it ensures that the surfaceSizeRatio used when
-    // resizing maximized Xwayland windows is accurate, avoiding multiple rapid
-    // size changes to Xwayland windows in a short period.
-    o->connect(o->outputItem(),
-               &WOutputItem::geometryChanged,
-               o,
-               &LogicalOutput::arrangeAllSurfaces,
-               Qt::QueuedConnection);
-
-    connect(o->head(),
-            &OutputHead::geometryApplied,
-            o,
-            &LogicalOutput::handleHeadGeometryApplied);
-    connect(o->head(),
-            &OutputHead::rotationOutputHandlerChanged,
-            o,
-            &LogicalOutput::rotationOutputHandlerChanged);
-
-    // reset output color to config value
-    o->applyOutputColorConfig();
+    if (!o->addHead(output))
+        return nullptr;
 
     if (CmdLine::ref().enableDebugView()) {
         o->m_debugMenuBar = WaylandServer::instance()->qmlEngine()->createMenuBar(
@@ -101,21 +72,46 @@ LogicalOutput *LogicalOutput::create(WOutput *output, QQmlEngine *engine, QObjec
     return o;
 }
 
-LogicalOutput *LogicalOutput::createMirror(WOutput *output,
-                                           OutputHead *sourceHead,
-                                           QQmlEngine *engine,
-                                           QObject *parent)
+void LogicalOutput::initializeHeadConnections(OutputHead *head)
 {
-    auto *o = new LogicalOutput(output, parent);
-    auto *head = new OutputHead(output, o);
-    head->createMirrorItem(sourceHead, engine, o);
-    o->addHead(head);
-    return o;
+    if (!head)
+        return;
+
+    // Triggering layout updates using a queue helps reduce window jitter.
+    // When the screen scaling factor changes, the scale of WOutput is updated first,
+    // causing the size of WOutputItem to change. However, at this point, the
+    // effectiveDevicePixelRatio of QWindow has not yet been updated.
+    // This results in the size of maximized windows being updated prematurely.
+    // Xwayland windows use the effectiveDevicePixelRatio to set the surfaceSizeRatio.
+    // By updating within a queue, it ensures that the surfaceSizeRatio used when
+    // resizing maximized Xwayland windows is accurate, avoiding multiple rapid
+    // size changes to Xwayland windows in a short period.
+    if (head->outputItem()) {
+        connect(head->outputItem(),
+                &WOutputItem::geometryChanged,
+                this,
+                &LogicalOutput::arrangeAllSurfaces);
+    }
+
+    connect(head,
+            &OutputHead::geometryApplied,
+            this,
+            &LogicalOutput::handleHeadGeometryApplied,
+            Qt::UniqueConnection);
+    connect(head,
+            &OutputHead::rotationOutputHandlerChanged,
+            this,
+            &LogicalOutput::rotationOutputHandlerChanged,
+            Qt::UniqueConnection);
+    connect(head,
+            &OutputHead::presentationChanged,
+            this,
+            &LogicalOutput::arrangeAllSurfaces,
+            Qt::UniqueConnection);
 }
 
-LogicalOutput::LogicalOutput(WOutput *output, QObject *parent)
+LogicalOutput::LogicalOutput([[maybe_unused]] WOutput *output, QObject *parent)
     : SurfaceListModel(parent)
-    , m_backlight(Backlight::createForOutput(output))
 {
     connect(WaylandServer::instance(), &WaylandServer::desktopChanged, this, &LogicalOutput::configChanged);
     connect(WaylandServer::instance(), &WaylandServer::desktopChanged,
@@ -144,32 +140,79 @@ LogicalOutput::~LogicalOutput()
     m_sourceHead = nullptr;
 }
 
-void LogicalOutput::addHead(OutputHead *head, bool asSource)
+OutputHead *LogicalOutput::addHead(WOutput *output)
 {
-    Q_ASSERT(head);
-    if (!m_heads.contains(head))
-        m_heads.append(head);
-    if (asSource)
-        m_sourceHead = head;
-}
-
-OutputHead *LogicalOutput::addMirrorHead(OutputHead *sourceHead, WOutput *output, QQmlEngine *engine)
-{
-    if (!sourceHead || sourceHead->logicalOutput() != this)
+    if (!output)
         return nullptr;
+
     auto *head = new OutputHead(output, this);
-    head->createMirrorItem(sourceHead, engine, this);
-    addHead(head);
+    m_heads.append(head);
+    head->setParent(this);
+    head->setLogicalOutput(this);
+
+    if (!m_sourceHead) {
+        m_sourceHead = head;
+        head->createSourceItem(this);
+        initializeHeadConnections(head);
+        head->applyPendingGeometry();
+        head->applyOutputColorConfig();
+    } else {
+        head->createMirrorItem(m_sourceHead, this);
+        initializeHeadConnections(head);
+        head->applyPendingGeometry();
+    }
     return head;
 }
 
-void LogicalOutput::removeHead(OutputHead *head)
+void LogicalOutput::attachHead(OutputHead *head)
+{
+    if (!head)
+        return;
+    if (!m_heads.contains(head))
+        m_heads.append(head);
+    head->setParent(this);
+    head->setLogicalOutput(this);
+
+    if (m_sourceHead && head != m_sourceHead) {
+        head->recreateMirrorPresentation(m_sourceHead, this);
+        initializeHeadConnections(head);
+        head->applyPendingGeometry();
+    }
+}
+
+bool LogicalOutput::setSourceHead(OutputHead *head)
+{
+    if (!head || !m_heads.contains(head))
+        return false;
+    if (m_sourceHead == head && head->hasPresentation())
+        return true;
+
+    m_sourceHead = head;
+    head->recreateSourcePresentation(this);
+    initializeHeadConnections(head);
+    head->applyPendingGeometry();
+    head->applyOutputColorConfig();
+
+    for (auto *candidate : std::as_const(m_heads)) {
+        if (!candidate || candidate == head)
+            continue;
+        candidate->recreateMirrorPresentation(head, this);
+        initializeHeadConnections(candidate);
+        candidate->applyPendingGeometry();
+    }
+    return true;
+}
+
+OutputHead *LogicalOutput::detachHead(OutputHead *head)
 {
     if (!head || !m_heads.removeOne(head))
-        return;
+        return nullptr;
+    disconnect(head, nullptr, this, nullptr);
     if (m_sourceHead == head)
         m_sourceHead = nullptr;
-    delete head;
+    head->resetPresentation();
+    head->setParent(nullptr);
+    return head;
 }
 
 QList<OutputHead *> LogicalOutput::heads() const
@@ -187,7 +230,7 @@ QList<OutputHead *> LogicalOutput::mirrorHeads() const
 {
     QList<OutputHead *> result;
     for (auto *head : m_heads) {
-        if (head && head->isMirror())
+        if (head && head->sourceHead())
             result.append(head);
     }
     return result;
@@ -200,13 +243,7 @@ OutputHead *LogicalOutput::sourceHead() const
 
 OutputHead *LogicalOutput::head() const
 {
-    if (m_sourceHead)
-        return m_sourceHead;
-    for (auto *head : m_heads) {
-        if (head)
-            return head;
-    }
-    return nullptr;
+    return m_sourceHead;
 }
 
 void LogicalOutput::updatePositionFromLayout()
@@ -1293,235 +1330,33 @@ QString LogicalOutput::uuid() const
 
 void LogicalOutput::applyOutputColorConfig()
 {
-    auto *outputConfig = config();
-    auto applyConfig = [this, outputConfig] {
-        if (config() != outputConfig)
-            return;
-        auto *native = output();
-        if (!native)
-            return;
-        // Color temperature is implemented with the gamma LUT. When the output
-        // has no LUT the value can never be applied, so do not request it:
-        // setOutputColor() would report Unsupported and return before the
-        // backlight is touched, dropping the brightness restore as well. That
-        // leaves the panel at hardware defaults (full backlight, no
-        // compensation) after a compositor restart or an output rebuild, even
-        // though the brightness is in the persisted config. Restoring the
-        // brightness alone is as much as this hardware can honour.
-        const bool colorTemperatureSupported =
-            wlr_output_get_gamma_size(native->handle()) > 0;
-        setOutputColor(outputConfig->brightness(),
-                       colorTemperatureSupported
-                           ? static_cast<uint32_t>(outputConfig->colorTemperature())
-                           : 0);
-    };
-
-    if (configurationReady(outputConfig)) {
-        applyConfig();
-        return;
-    }
-
-    connect(outputConfig,
-        &OutputConfig::configInitializeSucceed,
-        this,
-        applyConfig,
-        Qt::SingleShotConnection);
-    connect(outputConfig,
-        &OutputConfig::configInitializeFailed,
-        this,
-        applyConfig,
-        Qt::SingleShotConnection);
+    if (head())
+        head()->applyOutputColorConfig();
 }
 
-namespace {
-static inline void kelvinToRGB(double kelvin, double &r, double &g, double &b)
-{
-    kelvin = std::clamp(kelvin, 1000.0, 20000.0) / 100.0;
-
-    if (kelvin <= 66.0) r = 1.0;
-    else r = std::clamp(329.698727446 * std::pow(kelvin - 60.0, -0.1332047592) / 255.0, 0.0, 1.0);
-
-    if (kelvin <= 66.0)
-        g = std::clamp((99.4708025861 * std::log(kelvin) - 161.1195681661) / 255.0, 0.0, 1.0);
-    else
-        g = std::clamp(288.1221695283 * std::pow(kelvin - 60.0, -0.0755148492) / 255.0, 0.0, 1.0);
-
-    if (kelvin >= 66.0) b = 1.0;
-    else if (kelvin <= 19.0) b = 0.0;
-    else b = std::clamp((138.5177312231 * std::log(kelvin - 10.0) - 305.0447927307) / 255.0, 0.0, 1.0);
-}
-
-static inline void generateGammaLUT(uint32_t colorTemperature,
-                                    qreal brightness,
-                                    size_t gammaSize,
-                                    QVector<uint16_t> &r,
-                                    QVector<uint16_t> &g,
-                                    QVector<uint16_t> &b)
-{
-    if (gammaSize == 0) {
-        return;
-    }
-
-    double cr, cg, cb;
-    kelvinToRGB(static_cast<double>(colorTemperature), cr, cg, cb);
-    for (size_t i = 0; i < gammaSize; ++i) {
-        double normalized = static_cast<double>(i) / static_cast<double>(gammaSize - 1);
-
-        double rValue = std::clamp(normalized * cr * brightness, 0.0, 1.0);
-        double gValue = std::clamp(normalized * cg * brightness, 0.0, 1.0);
-        double bValue = std::clamp(normalized * cb * brightness, 0.0, 1.0);
-        r[i] = static_cast<uint16_t>(std::round(rValue * 65535.0));
-        g[i] = static_cast<uint16_t>(std::round(gValue * 65535.0));
-        b[i] = static_cast<uint16_t>(std::round(bValue * 65535.0));
-    }
-}
-
-}
-
-// TODO: better Chromatic Adaptation algorithms can be implemented when the wlr_color_transform
-// api is available. For now RGB scaling is used due to limitation of gamma LUT table.
-// see: http://www.brucelindbloom.com/index.html?ChromAdaptEval.html
 void LogicalOutput::setOutputColor(qreal brightness,
                             uint32_t colorTemperature,
                             std::function<void(CommitColorResult)> resultCallback)
 {
-    auto *targetConfig = config();
-    // Everything below talks to the native output; without one there is nothing
-    // to commit, and output() may already report null here.
-    auto *native = output();
-    if (!native) {
+    if (!head()) {
         if (resultCallback)
             resultCallback(CommitColorResult::Failed);
         return;
     }
-    const auto outputName = native->name();
-    const bool brightnessRequested = brightness >= 0;
-    const bool colorTemperatureRequested = colorTemperature != 0;
-
-    if (!brightnessRequested)
-        brightness = config()->brightness();
-    if (!colorTemperatureRequested)
-        colorTemperature = config()->colorTemperature();
-
-    brightness = qBound(0.0, brightness, 1.0);
-    colorTemperature = std::clamp(colorTemperature, 1000u, 20000u);
-
-    const size_t gammaSize = wlr_output_get_gamma_size(native->handle());
-    if (gammaSize == 0 && colorTemperatureRequested) {
-        // No gamma LUT: a requested color temperature cannot be applied at all.
-        // Report unsupported before touching backlight or config so that the
-        // protocol promise "settings remain unchanged" holds.
-        if (resultCallback)
-            resultCallback(CommitColorResult::Unsupported);
-        qCWarning(lcTlOutput) << " LogicalOutput " << outputName
-                             << " does not support gamma LUT! Brightness and color temperature adjustments through gamma will have no effect.";
-        return;
-    }
-
-    // No-op fast path: when the requested values already match what is applied,
-    // skip the backlight sysfs write, the gamma LUT regeneration and the full
-    // output commit. Rapid slider drags otherwise queue one heavy commit per
-    // intermediate value and stall the compositor. Compare against the applied
-    // values, not config(): config() holds the persisted value, which still has
-    // to be pushed to the hardware when the output starts or is hotplugged.
-    const bool brightnessUnchanged =
-        !brightnessRequested
-        || (m_appliedBrightness >= 0 && qFuzzyCompare(brightness, m_appliedBrightness));
-    const bool colorTemperatureUnchanged =
-        !colorTemperatureRequested
-        || (m_appliedColorTemperature != 0
-            && colorTemperature == m_appliedColorTemperature);
-    if (brightnessUnchanged && colorTemperatureUnchanged) {
-        if (resultCallback)
+    head()->setOutputColor(brightness, colorTemperature,
+                           [resultCallback](OutputHead::CommitColorResult result) {
+        if (!resultCallback)
+            return;
+        switch (result) {
+        case OutputHead::CommitColorResult::Success:
             resultCallback(CommitColorResult::Success);
-        return;
-    }
-
-    qreal brightnessCorrection = 1.0;
-    bool backlightApplied = false;
-
-    if (m_backlight) {
-        qreal backlightBrightness = m_backlight->setBrightness(brightness);
-        backlightApplied = qFuzzyCompare(backlightBrightness, brightness);
-        if (backlightBrightness != 0)
-            brightnessCorrection = qBound(0.0, brightness / backlightBrightness, 1.0);
-    } else {
-        brightnessCorrection = brightness;
-    }
-
-    if (gammaSize == 0) {
-        if (backlightApplied) {
-            targetConfig->setBrightness(brightness);
-            m_appliedBrightness = brightness;
-        }
-        if (resultCallback)
-            resultCallback(backlightApplied ? CommitColorResult::Success
-                                            : CommitColorResult::Failed);
-        qCWarning(lcTlOutput) << " LogicalOutput " << outputName
-                             << " does not support gamma LUT! Brightness and color temperature adjustments through gamma will have no effect.";
-        return;
-    }
-
-    QVector<uint16_t> r(gammaSize);
-    QVector<uint16_t> g(gammaSize);
-    QVector<uint16_t> b(gammaSize);
-
-    generateGammaLUT(colorTemperature,
-                     brightnessCorrection,
-                     gammaSize,
-                     r,
-                     g,
-                     b);
-
-    // Keep mode/scale/transform that is already staged for this output; a
-    // colour-only replacement would silently drop it.
-    WOutputHelper::ExtraState newState = extraState();
-    if (!newState)
-        newState = WOutputHelper::ExtraState();
-    auto *viewport = screenViewport();
-    auto *renderWindow = screenViewport()->outputRenderWindow();
-    auto *tr = wlr_color_transform_init_lut_3x1d(gammaSize,
-                                                   r.constData(),
-                                                   g.constData(),
-                                                   b.constData());
-    if (!tr) {
-        qCWarning(lcTlOutput) << "Failed to create color transform for lut_3x1d on output" << outputName;
-        if (resultCallback)
+            break;
+        case OutputHead::CommitColorResult::Unsupported:
+            resultCallback(CommitColorResult::Unsupported);
+            break;
+        case OutputHead::CommitColorResult::Failed:
             resultCallback(CommitColorResult::Failed);
-        return;
-    }
-    wlr_output_state_set_color_transform(newState.get(), tr);
-    wlr_color_transform_unref(tr);
-
-    auto *outputHelper = renderWindow->getOutputHelper(viewport);
-    outputHelper->setExtraState(newState);
-
-    outputHelper->scheduleCommitJob([this, targetConfig, outputName, brightness, colorTemperature, newState, resultCallback](bool success, WOutputHelper::ExtraState state) {
-        if (state == newState) {
-            if (config() != targetConfig) {
-                if (resultCallback)
-                    resultCallback(CommitColorResult::Failed);
-                applyOutputColorConfig();
-                return;
-            }
-            if (resultCallback)
-                resultCallback(success ? CommitColorResult::Success : CommitColorResult::Failed);
-            if (!success) {
-                qCWarning(lcTlOutput) << "Failed to apply brightness and color temperature settings to output"
-                                          << outputName;
-            } else {
-                targetConfig->setBrightness(brightness);
-                targetConfig->setColorTemperature(colorTemperature);
-                m_appliedBrightness = brightness;
-                m_appliedColorTemperature = colorTemperature;
-            }
-        } else {
-            if (resultCallback)
-                resultCallback(CommitColorResult::Failed);
-            qCWarning(lcTlOutput) << "Commit callback received unexpected state pointer!"
-                                      << "Expected:" << newState.get()
-                                      << "Got:" << state.get();
+            break;
         }
-    }, WOutputHelper::AfterCommitStage);
-    renderWindow->update(viewport);
+    });
 }

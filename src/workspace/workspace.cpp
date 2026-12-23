@@ -402,7 +402,7 @@ namespace {
 // geometry: neither may own a window.
 bool canOwnWindow(LogicalOutput *candidate)
 {
-    return candidate && candidate->head()->isSource() && candidate->output()
+    return candidate && candidate->sourceHead() && candidate->output()
         && candidate->output()->isEnabled();
 }
 

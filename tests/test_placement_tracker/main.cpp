@@ -334,7 +334,7 @@ private Q_SLOTS:
                 }
             }
             LogicalOutput *outputObj = server->getOutput(output);
-            if (!output->isEnabled() || !outputObj || !outputObj->head()->isSource())
+            if (!output->isEnabled() || !outputObj || !outputObj->sourceHead())
                 return;
             auto *layout = server->rootSurfaceContainer()->outputLayout();
             if (output->renderer() && layout && !layout->outputs().contains(output))
@@ -991,16 +991,22 @@ private Q_SLOTS:
         outputManager->applyMode(OutputManager::Mode::Copy);
         QTRY_COMPARE_WITH_TIMEOUT(outputManager->mode(), OutputManager::Mode::Copy, 5s);
 
-        LogicalOutput *mirror = nullptr;
+        OutputHead *mirrorHead = nullptr;
         for (LogicalOutput *out : std::as_const(root->outputs())) {
-            if (out && !out->head()->isSource()) {
-                mirror = out;
-                break;
+            if (!out)
+                continue;
+            for (auto *head : out->mirrorHeads()) {
+                if (head && head->output()) {
+                    mirrorHead = head;
+                    break;
+                }
             }
+            if (mirrorHead)
+                break;
         }
-        QVERIFY(mirror && mirror->output());
+        QVERIFY(mirrorHead);
         QVERIFY(root->outputLayout()->outputs().contains(primary->output()));
-        QVERIFY(!root->outputLayout()->outputs().contains(mirror->output()));
+        QVERIFY(!root->outputLayout()->outputs().contains(mirrorHead->output()));
 
         // Moving the window into the mirror's former extension coordinates must clamp
         // back onto the active source output rather than staying off-screen.

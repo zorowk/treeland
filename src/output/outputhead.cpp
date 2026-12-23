@@ -11,6 +11,8 @@
 #include "core/waylandserver.h"
 #include "dconfig/dconfigmanager.h"
 #include "outputconfig.hpp"
+#include "backlight.h"
+#include "dconfig/outputconfigext.h"
 #include "treelandconfig.hpp"
 
 #include <wlayersurface.h>
@@ -47,6 +49,7 @@ OutputHead::OutputHead(WOutput *output, LogicalOutput *logicalOutput)
     , m_logicalOutput(logicalOutput)
 {
     m_config = DConfigManager::instance()->outputConfig(getOutputId(output->handle()));
+    m_backlight.reset(Backlight::createForOutput(output));
     connect(output, &WOutput::beforeDestroy, this, &OutputHead::invalidate, Qt::DirectConnection);
 }
 
@@ -74,8 +77,9 @@ QString OutputHead::getOutputId() const
     return native ? getOutputId(native->handle()) : QString();
 }
 
-void OutputHead::createSourceItem(QQmlEngine *engine, QObject *treelandOutputObject)
+void OutputHead::createSourceItem(QObject *treelandOutputObject)
 {
+    QQmlEngine *engine = WaylandServer::instance()->qmlEngine();
     if (!engine || !output())
         return;
     auto *config = WaylandServer::instance()->globalConfig();
@@ -110,12 +114,12 @@ void OutputHead::createSourceItem(QQmlEngine *engine, QObject *treelandOutputObj
             });
 }
 
-void OutputHead::createMirrorItem(OutputHead *proxy, QQmlEngine *engine,
-                                  QObject *treelandOutputObject)
+void OutputHead::createMirrorItem(OutputHead *proxy, QObject *treelandOutputObject)
 {
+    QQmlEngine *engine = WaylandServer::instance()->qmlEngine();
     if (!proxy || !engine)
         return;
-    m_sourceHead = proxy;
+    setSourceHead(proxy);
     QQmlComponent delegate(engine, "Treeland", "MirrorOutput");
     QObject *obj = delegate.createWithInitialProperties(
         {
@@ -137,10 +141,74 @@ void OutputHead::createMirrorItem(OutputHead *proxy, QQmlEngine *engine,
     obj->setParent(this);
 
     updateOutputHardwareLayers();
-    connect(proxy->screenViewport(),
-            &WOutputViewport::hardwareLayersChanged,
-            this,
-            &OutputHead::updateOutputHardwareLayers);
+    if (proxy->screenViewport()) {
+        m_sourceViewportConnection = connect(proxy->screenViewport(),
+                                             &WOutputViewport::hardwareLayersChanged,
+                                             this,
+                                             &OutputHead::updateOutputHardwareLayers);
+    }
+}
+
+bool OutputHead::hasPresentation() const
+{
+    return m_item != nullptr;
+}
+
+void OutputHead::resetPresentation()
+{
+    if (m_sourceViewportConnection) {
+        disconnect(m_sourceViewportConnection);
+        m_sourceViewportConnection = {};
+    }
+
+    if (m_sourceHead && m_outputViewport
+        && !m_hardwareLayersOfSourceOutput.isEmpty()) {
+        if (auto *window = m_outputViewport->outputRenderWindow()) {
+            for (auto *layer : std::as_const(m_hardwareLayersOfSourceOutput))
+                window->detach(layer, m_outputViewport);
+        }
+    }
+    m_hardwareLayersOfSourceOutput.clear();
+
+    if (m_outputViewport)
+        m_outputViewport->invalidate();
+
+    m_outputViewport = nullptr;
+    m_sourceHead = nullptr;
+
+    if (m_item) {
+        delete m_item;
+        m_item = nullptr;
+    }
+}
+
+void OutputHead::recreateSourcePresentation(QObject *treelandOutputObject)
+{
+    resetPresentation();
+    createSourceItem(treelandOutputObject);
+    Q_EMIT presentationChanged();
+}
+
+void OutputHead::recreateMirrorPresentation(OutputHead *sourceHead, QObject *treelandOutputObject)
+{
+    resetPresentation();
+    if (sourceHead)
+        createMirrorItem(sourceHead, treelandOutputObject);
+    Q_EMIT presentationChanged();
+}
+
+void OutputHead::setLogicalOutput(LogicalOutput *logicalOutput)
+{
+    if (m_logicalOutput == logicalOutput)
+        return;
+    m_logicalOutput = logicalOutput;
+    if (logicalOutput)
+        setParent(logicalOutput);
+}
+
+void OutputHead::setSourceHead(OutputHead *sourceHead)
+{
+    m_sourceHead = sourceHead;
 }
 
 void OutputHead::setOutputItem(WOutputItem *item)
@@ -184,16 +252,6 @@ QString OutputHead::uuid() const
     return m_config ? m_config->uuid() : QString();
 }
 
-bool OutputHead::isSource() const
-{
-    return !m_sourceHead;
-}
-
-bool OutputHead::isMirror() const
-{
-    return m_sourceHead;
-}
-
 OutputHead *OutputHead::sourceHead() const
 {
     return m_sourceHead;
@@ -202,13 +260,6 @@ OutputHead *OutputHead::sourceHead() const
 QObject *OutputHead::logicalOutput() const
 {
     return m_logicalOutput;
-}
-
-LogicalOutput *OutputHead::sourceOutput() const
-{
-    return m_sourceHead
-        ? qobject_cast<LogicalOutput *>(m_sourceHead->logicalOutput())
-        : nullptr;
 }
 
 std::pair<WOutputViewport *, QQuickItem *> OutputHead::outputItemProperties() const
@@ -445,13 +496,236 @@ void OutputHead::updateOutputHardwareLayers()
     m_hardwareLayersOfSourceOutput = layers;
 }
 
+void OutputHead::applyOutputColorConfig()
+{
+    auto *outputConfig = config();
+    if (!outputConfig)
+        return;
+    auto applyConfig = [this, outputConfig] {
+        if (config() != outputConfig)
+            return;
+        auto *native = output();
+        if (!native)
+            return;
+        const bool colorTemperatureSupported =
+            wlr_output_get_gamma_size(native->handle()) > 0;
+        setOutputColor(outputConfig->brightness(),
+                       colorTemperatureSupported
+                           ? static_cast<uint32_t>(outputConfig->colorTemperature())
+                           : 0);
+    };
+
+    if (configurationReady(outputConfig)) {
+        applyConfig();
+        return;
+    }
+
+    connect(outputConfig,
+            &OutputConfig::configInitializeSucceed,
+            this,
+            applyConfig,
+            Qt::SingleShotConnection);
+    connect(outputConfig,
+            &OutputConfig::configInitializeFailed,
+            this,
+            applyConfig,
+            Qt::SingleShotConnection);
+}
+
+namespace {
+inline void kelvinToRGBLocal(double kelvin, double &r, double &g, double &b)
+{
+    kelvin = std::clamp(kelvin, 1000.0, 20000.0) / 100.0;
+    if (kelvin <= 66.0)
+        r = 1.0;
+    else
+        r = std::clamp(329.698727446 * std::pow(kelvin - 60.0, -0.1332047592) / 255.0, 0.0, 1.0);
+    if (kelvin <= 66.0)
+        g = std::clamp((99.4708025861 * std::log(kelvin) - 161.1195681661) / 255.0, 0.0, 1.0);
+    else
+        g = std::clamp(288.1221695283 * std::pow(kelvin - 60.0, -0.0755148492) / 255.0, 0.0, 1.0);
+    if (kelvin >= 66.0)
+        b = 1.0;
+    else if (kelvin <= 19.0)
+        b = 0.0;
+    else
+        b = std::clamp((138.5177312231 * std::log(kelvin - 10.0) - 305.0447927307) / 255.0, 0.0, 1.0);
+}
+
+inline void generateGammaLUTLocal(uint32_t colorTemperature,
+                                  qreal brightness,
+                                  size_t gammaSize,
+                                  QVector<uint16_t> &r,
+                                  QVector<uint16_t> &g,
+                                  QVector<uint16_t> &b)
+{
+    if (gammaSize == 0)
+        return;
+    double cr, cg, cb;
+    kelvinToRGBLocal(static_cast<double>(colorTemperature), cr, cg, cb);
+    for (size_t i = 0; i < gammaSize; ++i) {
+        const double normalized = static_cast<double>(i) / static_cast<double>(gammaSize - 1);
+        r[i] = static_cast<uint16_t>(std::round(std::clamp(normalized * cr * brightness, 0.0, 1.0) * 65535.0));
+        g[i] = static_cast<uint16_t>(std::round(std::clamp(normalized * cg * brightness, 0.0, 1.0) * 65535.0));
+        b[i] = static_cast<uint16_t>(std::round(std::clamp(normalized * cb * brightness, 0.0, 1.0) * 65535.0));
+    }
+}
+} // namespace
+
+void OutputHead::setOutputColor(qreal brightness,
+                                uint32_t colorTemperature,
+                                std::function<void(CommitColorResult)> resultCallback)
+{
+    auto *targetConfig = config();
+    auto *native = output();
+    if (!native) {
+        if (resultCallback)
+            resultCallback(CommitColorResult::Failed);
+        return;
+    }
+    const auto outputName = native->name();
+    const bool brightnessRequested = brightness >= 0;
+    const bool colorTemperatureRequested = colorTemperature != 0;
+
+    if (!brightnessRequested)
+        brightness = targetConfig ? targetConfig->brightness() : 1.0;
+    if (!colorTemperatureRequested)
+        colorTemperature = targetConfig ? targetConfig->colorTemperature() : 0;
+
+    brightness = qBound(0.0, brightness, 1.0);
+    colorTemperature = std::clamp(colorTemperature, 1000u, 20000u);
+
+    const size_t gammaSize = wlr_output_get_gamma_size(native->handle());
+    if (gammaSize == 0 && colorTemperatureRequested) {
+        if (resultCallback)
+            resultCallback(CommitColorResult::Unsupported);
+        qCWarning(lcTlOutput) << " OutputHead " << outputName
+                              << " does not support gamma LUT! Brightness and color temperature adjustments through gamma will have no effect.";
+        return;
+    }
+
+    const bool brightnessUnchanged =
+        !brightnessRequested
+        || (m_appliedBrightness >= 0 && qFuzzyCompare(brightness, m_appliedBrightness));
+    const bool colorTemperatureUnchanged =
+        !colorTemperatureRequested
+        || (m_appliedColorTemperature != 0
+            && colorTemperature == m_appliedColorTemperature);
+    if (brightnessUnchanged && colorTemperatureUnchanged) {
+        if (resultCallback)
+            resultCallback(CommitColorResult::Success);
+        return;
+    }
+
+    qreal brightnessCorrection = 1.0;
+    bool backlightApplied = false;
+    if (m_backlight) {
+        const qreal backlightBrightness = m_backlight->setBrightness(brightness);
+        backlightApplied = qFuzzyCompare(backlightBrightness, brightness);
+        if (backlightBrightness != 0)
+            brightnessCorrection = qBound(0.0, brightness / backlightBrightness, 1.0);
+    } else {
+        brightnessCorrection = brightness;
+    }
+
+    if (gammaSize == 0) {
+        if (backlightApplied) {
+            if (targetConfig)
+                targetConfig->setBrightness(brightness);
+            m_appliedBrightness = brightness;
+        }
+        if (resultCallback)
+            resultCallback(backlightApplied ? CommitColorResult::Success
+                                            : CommitColorResult::Failed);
+        qCWarning(lcTlOutput) << " OutputHead " << outputName
+                              << " does not support gamma LUT! Brightness and color temperature adjustments through gamma will have no effect.";
+        return;
+    }
+
+    QVector<uint16_t> r(gammaSize);
+    QVector<uint16_t> g(gammaSize);
+    QVector<uint16_t> b(gammaSize);
+    generateGammaLUTLocal(colorTemperature, brightnessCorrection, gammaSize, r, g, b);
+
+    WOutputHelper::ExtraState newState = extraState();
+    if (!newState)
+        newState = WOutputHelper::ExtraState();
+    auto *viewport = screenViewport();
+    if (!viewport) {
+        if (resultCallback)
+            resultCallback(CommitColorResult::Failed);
+        return;
+    }
+    auto *renderWindow = viewport->outputRenderWindow();
+    auto *tr = wlr_color_transform_init_lut_3x1d(gammaSize, r.constData(), g.constData(), b.constData());
+    if (!tr) {
+        qCWarning(lcTlOutput) << "Failed to create color transform for lut_3x1d on output" << outputName;
+        if (resultCallback)
+            resultCallback(CommitColorResult::Failed);
+        return;
+    }
+    wlr_output_state_set_color_transform(newState.get(), tr);
+    wlr_color_transform_unref(tr);
+
+    auto *outputHelper = renderWindow ? renderWindow->getOutputHelper(viewport) : nullptr;
+    if (!outputHelper) {
+        if (resultCallback)
+            resultCallback(CommitColorResult::Failed);
+        return;
+    }
+    outputHelper->setExtraState(newState);
+
+    outputHelper->scheduleCommitJob([this,
+                                     targetConfig,
+                                     outputName,
+                                     brightness,
+                                     colorTemperature,
+                                     newState,
+                                     resultCallback](bool success,
+                                                     WOutputHelper::ExtraState state) {
+        if (state == newState) {
+            if (config() != targetConfig) {
+                if (resultCallback)
+                    resultCallback(CommitColorResult::Failed);
+                applyOutputColorConfig();
+                return;
+            }
+            if (resultCallback)
+                resultCallback(success ? CommitColorResult::Success : CommitColorResult::Failed);
+            if (!success) {
+                qCWarning(lcTlOutput) << "Failed to apply brightness and color temperature settings to output"
+                                      << outputName;
+            } else {
+                if (targetConfig) {
+                    targetConfig->setBrightness(brightness);
+                    targetConfig->setColorTemperature(colorTemperature);
+                }
+                m_appliedBrightness = brightness;
+                m_appliedColorTemperature = colorTemperature;
+            }
+        } else {
+            if (resultCallback)
+                resultCallback(CommitColorResult::Failed);
+            qCWarning(lcTlOutput) << "Commit callback received unexpected state pointer!"
+                                  << "Expected:" << newState.get()
+                                  << "Got:" << state.get();
+        }
+    }, WOutputHelper::AfterCommitStage);
+    renderWindow->update(viewport);
+}
+
 void OutputHead::invalidate()
 {
     if (m_invalidated)
         return;
     m_invalidated = true;
 
-    if (isMirror() && m_outputViewport
+    if (m_sourceViewportConnection) {
+        disconnect(m_sourceViewportConnection);
+        m_sourceViewportConnection = {};
+    }
+
+    if (m_sourceHead && m_outputViewport
         && !m_hardwareLayersOfSourceOutput.isEmpty()) {
         if (auto *window = m_outputViewport->outputRenderWindow()) {
             for (auto *layer : std::as_const(m_hardwareLayersOfSourceOutput))

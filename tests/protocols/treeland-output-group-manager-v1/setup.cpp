@@ -35,24 +35,30 @@ void appendSpaceSeparated(char *target, size_t size, const QString &value)
 output_group_server_state readState(WaylandServer *server)
 {
     output_group_server_state state {};
-    const auto &outputs = server->rootSurfaceContainer()->outputs();
-    state.output_count = outputs.size();
+    QList<OutputHead *> heads;
+    for (auto *output : server->rootSurfaceContainer()->outputs()) {
+        if (output)
+            heads.append(output->heads());
+    }
+    state.output_count = heads.size();
     if (state.output_count > OUTPUT_GROUP_TEST_MAX_OUTPUTS)
         state.output_count = OUTPUT_GROUP_TEST_MAX_OUTPUTS;
 
     for (int i = 0; i < state.output_count; ++i) {
-        LogicalOutput *output = outputs.at(i);
+        OutputHead *head = heads.at(i);
         state.proxy_index[i] = -1;
-        if (!output || !output->output())
+        if (!head || !head->output())
             continue;
-        snprintf(state.uuids[i], OUTPUT_GROUP_TEST_MAX_NAME, "%s", output->uuid().toUtf8().constData());
-        snprintf(state.names[i], OUTPUT_GROUP_TEST_MAX_NAME, "%s", output->output()->name().toUtf8().constData());
-        state.is_enabled[i] = output->output()->isEnabled() ? 1 : 0;
-        state.is_source[i] = output->head()->isSource() ? 1 : 0;
-        state.is_copy[i] = output->head()->isSource() ? 0 : 1;
+        auto *owner = qobject_cast<LogicalOutput *>(head->logicalOutput());
+        snprintf(state.uuids[i], OUTPUT_GROUP_TEST_MAX_NAME, "%s", head->uuid().toUtf8().constData());
+        snprintf(state.names[i], OUTPUT_GROUP_TEST_MAX_NAME, "%s", head->output()->name().toUtf8().constData());
+        state.is_enabled[i] = head->output()->isEnabled() ? 1 : 0;
+        state.is_source[i] = owner && owner->sourceHead() == head ? 1 : 0;
+        state.is_copy[i] = state.is_source[i] ? 0 : 1;
         if (state.is_copy[i]) {
+            OutputHead *sourceHead = owner ? owner->sourceHead() : nullptr;
             for (int j = 0; j < state.output_count; ++j) {
-                if (outputs.at(j) == output->head()->sourceOutput())
+                if (heads.at(j) == sourceHead)
                     state.proxy_index[i] = j;
             }
         }
@@ -87,8 +93,12 @@ void normalizeInitialOutputConfig(WaylandServer *server)
 void ensureOutputsEnabled(WaylandServer *server)
 {
     for (auto *output : server->rootSurfaceContainer()->outputs()) {
-        if (output && output->output() && !output->output()->isEnabled())
-            output->enable();
+        if (!output)
+            continue;
+        for (auto *head : output->heads()) {
+            if (head && head->output() && !head->output()->isEnabled())
+                head->enable();
+        }
     }
 }
 } // namespace
@@ -129,21 +139,25 @@ extern "C" void output_group_set_output_enabled(void *data)
     const QString uuid = QString::fromUtf8(request->uuid);
 
     for (auto *output : server->rootSurfaceContainer()->outputs()) {
-        if (!output || !output->output() || output->uuid() != uuid)
+        if (!output)
             continue;
+        for (auto *head : output->heads()) {
+            if (!head || !head->output() || head->uuid() != uuid)
+                continue;
 
-        if (request->enabled == output->output()->isEnabled())
+            if (request->enabled == head->output()->isEnabled())
+                break;
+
+            if (request->enabled) {
+                head->enable();
+            } else {
+                WOutputStateGuard state;
+                wlr_output_state_set_enabled(state.get(), false);
+                if (!wlr_output_commit_state(head->output()->handle(), state.get()))
+                    return;
+            }
             break;
-
-        if (request->enabled) {
-            output->enable();
-        } else {
-            WOutputStateGuard state;
-            wlr_output_state_set_enabled(state.get(), false);
-            if (!wlr_output_commit_state(output->output()->handle(), state.get()))
-                return;
         }
-        break;
     }
 
     if (auto *manager = find_server_interface<OutputGroupManagerInterfaceV1>(server))
@@ -157,11 +171,15 @@ extern "C" void output_group_render(void *data)
 
     // Force the production output frames that commit a queued output-management
     // transaction, so a wlr-output-management apply can complete in the test.
-    // Every output is rendered: which one carries the commit job depends on the
-    // order the outputs were registered in.
+    // Every physical head is rendered: which one carries the commit job depends
+    // on the order the outputs were registered in.
     for (auto *output : outputs) {
-        if (output && output->screenViewport())
-            WaylandServer::instance()->window()->render(output->screenViewport(), true);
+        if (!output)
+            continue;
+        for (auto *head : output->heads()) {
+            if (head && head->screenViewport())
+                WaylandServer::instance()->window()->render(head->screenViewport(), true);
+        }
     }
 }
 

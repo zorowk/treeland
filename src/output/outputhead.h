@@ -9,6 +9,8 @@
 #include <QSize>
 #include <QJSValue>
 #include <QPointer>
+#include <memory>
+#include <functional>
 #include <utility>
 
 #include <woutput.h>
@@ -30,7 +32,7 @@ WAYLIB_SERVER_USE_NAMESPACE
 
 class LogicalOutput;
 class OutputConfig;
-class QQmlEngine;
+class Backlight;
 class QQuickItem;
 
 // One physical connector. Owns the QML OutputItem/viewport, hardware state
@@ -41,16 +43,27 @@ class OutputHead : public QObject
     Q_OBJECT
     Q_PROPERTY(QJSValue rotationOutputHandler READ rotationOutputHandler
                    WRITE setRotationOutputHandler NOTIFY rotationOutputHandlerChanged)
-    Q_PROPERTY(bool source READ isSource CONSTANT FINAL)
     Q_PROPERTY(QObject* logicalOutput READ logicalOutput CONSTANT FINAL)
 
 public:
+    enum class CommitColorResult
+    {
+        Success,
+        Unsupported,
+        Failed,
+    };
+
     explicit OutputHead(WOutput *output, LogicalOutput *logicalOutput);
     ~OutputHead() override;
 
-    void createSourceItem(QQmlEngine *engine, QObject *treelandOutputObject);
-    void createMirrorItem(OutputHead *proxy, QQmlEngine *engine,
-                          QObject *treelandOutputObject);
+    void createSourceItem(QObject *treelandOutputObject);
+    void createMirrorItem(OutputHead *proxy, QObject *treelandOutputObject);
+    void recreateSourcePresentation(QObject *treelandOutputObject);
+    void recreateMirrorPresentation(OutputHead *sourceHead, QObject *treelandOutputObject);
+    void resetPresentation();
+    bool hasPresentation() const;
+    void setLogicalOutput(LogicalOutput *logicalOutput);
+    void setSourceHead(OutputHead *sourceHead);
 
     static QString getOutputId(wlr_output *output);
     QString getOutputId() const;
@@ -62,12 +75,9 @@ public:
     WOutputViewport *screenViewport() const;
     OutputConfig *config() const;
     QString uuid() const;
-    bool isSource() const;
-    bool isMirror() const;
     // The head this mirror presents; null for a source head.
     OutputHead *sourceHead() const;
     QObject *logicalOutput() const;
-    LogicalOutput *sourceOutput() const;
 
     void invalidate();
 
@@ -81,6 +91,9 @@ public:
     void enable();
     void updateOutputHardwareLayers();
     void setViewportRotation(WOutput::Transform transform);
+    void applyOutputColorConfig();
+    void setOutputColor(qreal brightness, uint32_t colorTemperature,
+                        std::function<void(CommitColorResult)> resultCallback = nullptr);
     qreal preferredScaleFactor(const QSize &pixelSize) const;
 
     qreal lastAppliedScale() const { return m_lastAppliedScale; }
@@ -98,6 +111,7 @@ public:
 Q_SIGNALS:
     void rotationOutputHandlerChanged();
     void geometryApplied(const QSize &previousItemSize);
+    void presentationChanged();
 
 private:
     std::pair<WOutputViewport *, QQuickItem *> outputItemProperties() const;
@@ -109,7 +123,11 @@ private:
     WOutputViewport *m_outputViewport = nullptr;
     OutputConfig *m_config = nullptr;
     QList<WOutputLayer *> m_hardwareLayersOfSourceOutput;
+    QMetaObject::Connection m_sourceViewportConnection;
     QJSValue m_rotationOutputHandler;
+    std::unique_ptr<Backlight> m_backlight;
+    qreal m_appliedBrightness = -1;
+    uint32_t m_appliedColorTemperature = 0;
     QSize m_lastAppliedModePixels;
     WOutput::Transform m_lastAppliedTransform = WOutput::Transform::Normal;
     qreal m_lastAppliedScale = 1.0;
