@@ -152,19 +152,6 @@ private:
     void connectOutputSignals(WAYLIB_SERVER_NAMESPACE::WOutput *output);
     OutputGroupMemberInfo memberInfoFor(OutputConfig *config) const;
     void updateModeFromGroups(const QList<OutputGroupRuntime> &groups);
-    // True when uuid is claimed as a mirror by any effective output group right
-    // now. Evaluated on demand (not from the pending-config snapshot) so the
-    // check stays correct even if the pending configuration was replaced while
-    // a hardware commit was still in flight.
-    bool isEffectiveMirrorUuid(const QString &uuid) const;
-    // Stages into extraState only the fields the submitted state actually
-    // changes on a mirror head: mode/scale/transform/adaptive-sync, or the
-    // enabled flag when the head is being switched off. Returns true when
-    // anything was staged; an unchanged state stages nothing and the head is
-    // skipped. The head keeps following its source until the group reconcile
-    // reacts to it.
-    bool mirrorStatelessState(const WAYLIB_SERVER_NAMESPACE::WOutputState &state,
-                              WAYLIB_SERVER_NAMESPACE::WOutputHelper::ExtraState &extraState) const;
     bool ensureInRootContainer(LogicalOutput *output);
     // Moves the primary output off `output` when it is the current primary.
     // Must run before the per-output surface containers of `output` are torn down.
@@ -199,10 +186,7 @@ private:
                             WAYLIB_SERVER_NAMESPACE::WOutputViewport *viewport,
                             QPointer<WAYLIB_SERVER_NAMESPACE::WOutput> output,
                             QPoint outputPosition,
-                            bool enabled,
-                            bool statelessMirror = false);
-    int indexOf(WAYLIB_SERVER_NAMESPACE::WOutput *output) const;
-    LogicalOutput *findOutputByName(const QString &name) const;
+                            bool enabled);
     LogicalOutput *findOutputById(const QString &id) const;
     void allowNonDrmOutputAutoChangeMode(WAYLIB_SERVER_NAMESPACE::WOutput *output);
     void enableAllOutputs();
@@ -210,7 +194,6 @@ private:
     void finishInitialOutputScanIfReady();
     LogicalOutput *findFirstAvailableOutput(LogicalOutput *excludeOutput) const;
     void switchPrimaryOutput(LogicalOutput *from, LogicalOutput *to, const QList<SurfaceWrapper *> &surfaces);
-    void onPrimaryOutputConfigChanged();
     RootSurfaceContainer *m_rootContainer = nullptr;
     TreelandConfig *const m_config;
     QPointer<Session> m_session;
@@ -238,7 +221,6 @@ private:
     // goes through here too, so reads observe the last write without waiting
     // for that echo.
     QHash<QString, OutputGroupMemberInfo> m_groupMembership;
-    QString m_mirrorDelegatedPrimaryId;
     QList<LogicalOutput *> m_outputs;
     QPoint m_layoutOrigin;
     QList<WAYLIB_SERVER_NAMESPACE::WOutput *> m_initialOutputs;
@@ -272,11 +254,6 @@ private:
         QPointer<WAYLIB_SERVER_NAMESPACE::WOutputManagerV1> protocol;
         QPointer<Session> owner;
         QList<WAYLIB_SERVER_NAMESPACE::WOutputState> states;
-        // Mirror heads whose per-head settings are applied in place while copy
-        // mode stays active (stateless apply); their persisted config is
-        // rewritten (new mode/scale/transform/adaptive-sync) but the position
-        // stays untouched because a mirror is not in the layout.
-        QSet<WAYLIB_SERVER_NAMESPACE::WOutput *> statelessMirrors;
         QHash<WAYLIB_SERVER_NAMESPACE::WOutput *, QPoint> originPositions;
         QPoint layoutOrigin;
         int pendingCommits = 0;

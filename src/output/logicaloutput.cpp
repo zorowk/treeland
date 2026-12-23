@@ -99,11 +99,6 @@ void LogicalOutput::initializeHeadConnections(OutputHead *head)
             &LogicalOutput::handleHeadGeometryApplied,
             Qt::UniqueConnection);
     connect(head,
-            &OutputHead::rotationOutputHandlerChanged,
-            this,
-            &LogicalOutput::rotationOutputHandlerChanged,
-            Qt::UniqueConnection);
-    connect(head,
             &OutputHead::presentationChanged,
             this,
             &LogicalOutput::arrangeAllSurfaces,
@@ -457,28 +452,6 @@ void LogicalOutput::applyGeometry(const QSize &modePixels, WOutput::Transform tr
 {
     if (head())
         head()->applyGeometry(modePixels, transform, scale);
-}
-
-bool LogicalOutput::setTransform(WOutput::Transform transform)
-{
-    return head() && head()->setTransform(transform);
-}
-
-QJSValue LogicalOutput::rotationOutputHandler() const
-{
-    return head() ? head()->rotationOutputHandler() : QJSValue();
-}
-
-void LogicalOutput::setRotationOutputHandler(const QJSValue &handler)
-{
-    if (head())
-        head()->setRotationOutputHandler(handler);
-}
-
-void LogicalOutput::rotationOutput(WOutput::Transform transform)
-{
-    if (head())
-        head()->rotationOutput(transform);
 }
 
 void LogicalOutput::applyPendingGeometry(bool rotateViewport)

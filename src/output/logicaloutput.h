@@ -129,19 +129,6 @@ public:
     // wlr_output_state. Viewport size is the unrotated mode. Item size is the
     // logical size after transform and scale.
     void applyGeometry(const QSize &modePixels, WOutput::Transform transform, qreal scale);
-    // Request a rotation of this output. The output QML registers a handler
-    // (rotationOutputHandler) that animates the viewport and commits the
-    // transform at its halfway point; without a handler the rotation is
-    // applied immediately.
-    Q_INVOKABLE void rotationOutput(WOutput::Transform transform);
-    // QML only: called by the rotation animation at its halfway point. C++
-    // callers must use rotationOutput() instead, so the visual and the state
-    // stay in sync. (QML cannot invoke a private Q_INVOKABLE.)
-    Q_INVOKABLE bool setTransform(WOutput::Transform transform);
-    Q_PROPERTY(QJSValue rotationOutputHandler READ rotationOutputHandler
-                   WRITE setRotationOutputHandler NOTIFY rotationOutputHandlerChanged)
-    QJSValue rotationOutputHandler() const;
-    void setRotationOutputHandler(const QJSValue &handler);
     // Resync item/viewport from the pending output state, falling back to the
     // committed mode/orientation/scale for fields that are not staged.
     // rotateViewport is false only for the animated rotation, which owns the
@@ -157,7 +144,6 @@ public:
                               const QRectF &outputRect) const;
 
 Q_SIGNALS:
-    void rotationOutputHandlerChanged();
     void configChanged();
     void exclusiveZoneChanged();
     void minimizedSurfacesChanged();

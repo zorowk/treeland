@@ -455,10 +455,9 @@ static int invalid_output_inert_ignores_commit(struct test_ctx *ctx)
 }
 
 /* v2: a picture control targeting a mirror output keeps its uuid across
- * entering and leaving copy mode. When leaving copy mode turns the mirror back
- * into a normal output, m_outputs must already contain the replacement before
- * outputModel::rowsInserted fires so resolveOutput() re-attaches instead of
- * detaching and failing the next commit with invalid_output. */
+ * entering and leaving copy mode. Leaving copy mode promotes the mirror head
+ * into its own logical output while its uuid and config stay alive, so the
+ * next commit succeeds instead of reporting invalid_output. */
 static int commit_after_leaving_copy_mode(struct test_ctx *ctx)
 {
     if (!ctx->manager || ctx->secondary_uuid[0] == '\0')

@@ -183,25 +183,35 @@ void SessionOutputManager::publishConfiguration()
     QList<WOutputState> states;
     QSet<WOutput *> seen;
     for (auto *output : m_hardware->outputs()) {
-        auto *physical = output->output();
-        if (!physical || seen.contains(physical))
+        if (!output)
             continue;
 
-        seen.insert(physical);
-        auto *native = physical->handle();
-        const auto position = physical->position();
-        states.append(WOutputState {
-            .output = physical,
-            .enabled = physical->isEnabled(),
-            .mode = native->current_mode,
-            .x = position.x(),
-            .y = position.y(),
-            .customModeSize = QSize(native->width, native->height),
-            .customModeRefresh = native->refresh,
-            .transform = physical->orientation(),
-            .scale = physical->scale(),
-            .adaptiveSyncEnabled = native->adaptive_sync_status == WLR_OUTPUT_ADAPTIVE_SYNC_ENABLED
-        });
+        const QPoint logicalPosition = output->geometry().topLeft().toPoint();
+        for (auto *head : output->heads()) {
+            auto *physical = head ? head->output() : nullptr;
+            if (!physical || seen.contains(physical))
+                continue;
+
+            seen.insert(physical);
+            auto *native = physical->handle();
+            // A mirror head reports the logical output's layout position: it is
+            // not an independent desktop area and never owns a position.
+            const QPoint position = head == output->sourceHead()
+                ? physical->position()
+                : logicalPosition;
+            states.append(WOutputState {
+                .output = physical,
+                .enabled = physical->isEnabled(),
+                .mode = native->current_mode,
+                .x = position.x(),
+                .y = position.y(),
+                .customModeSize = QSize(native->width, native->height),
+                .customModeRefresh = native->refresh,
+                .transform = physical->orientation(),
+                .scale = physical->scale(),
+                .adaptiveSyncEnabled = native->adaptive_sync_status == WLR_OUTPUT_ADAPTIVE_SYNC_ENABLED
+            });
+        }
         outputState(output)->arrangeLayerSurfaces();
     }
     m_protocol->setOutputStates(states);

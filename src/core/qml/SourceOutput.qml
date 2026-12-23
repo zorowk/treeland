@@ -67,14 +67,14 @@ OutputItem {
             id: setTransform
 
             property var scheduleTransform
-            onTriggered: treelandOutput.setTransform(scheduleTransform)
+            onTriggered: outputHead.setTransform(scheduleTransform)
             interval: rotationAnimator.duration / 2
         }
 
         // Rotation requests (protocol or menu) go through
         // OutputHead::rotationOutput(); this handler provides the animation.
         Component.onCompleted: {
-            treelandOutput.rotationOutputHandler = function(transform) {
+            outputHead.rotationOutputHandler = function(transform) {
                 outputViewport.rotationOutput(transform)
             }
         }
@@ -100,7 +100,7 @@ OutputItem {
                 // of waiting for the half-way timer.
                 rotationAnimator.complete()
                 rotation = rotationAngle(orientation)
-                treelandOutput.setTransform(orientation)
+                outputHead.setTransform(orientation)
                 return
             }
 
@@ -230,7 +230,7 @@ OutputItem {
     }
 
     function setTransform(transform) {
-        treelandOutput.rotationOutput(transform)
+        outputHead.rotationOutput(transform)
     }
 
     function setScale(scale) {

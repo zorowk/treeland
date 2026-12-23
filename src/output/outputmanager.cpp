@@ -195,8 +195,6 @@ OutputManager::OutputManager(RootSurfaceContainer *rootContainer,
             this, &OutputManager::finishInitialOutputScanIfReady);
     connect(m_rootContainer, &RootSurfaceContainer::primaryOutputChanged,
             this, &OutputManager::configurationChanged);
-    connect(m_config, &TreelandConfig::primaryOutputIdChanged,
-            this, &OutputManager::onPrimaryOutputConfigChanged);
     connect(this, &OutputManager::modeChanged, this, &OutputManager::configurationChanged);
 
     m_placementTracker = std::make_unique<PlacementTracker>(m_rootContainer, this, this);
@@ -260,14 +258,6 @@ void OutputManager::setPrimaryOutput(LogicalOutput *output, bool updateDconfig)
         output = nullptr;
 
     m_rootContainer->setPrimaryOutput(output);
-}
-
-void OutputManager::onPrimaryOutputConfigChanged()
-{
-    if (!m_mirrorDelegatedPrimaryId.isEmpty()
-        && m_config->primaryOutputId() != m_mirrorDelegatedPrimaryId) {
-        m_mirrorDelegatedPrimaryId.clear();
-    }
 }
 
 void OutputManager::setBackend(WBackend *backend)
@@ -429,87 +419,6 @@ OutputGroupMemberInfo OutputManager::memberInfoFor(OutputConfig *config) const
     return { uuid, config->groupName(), config->joinTime(), config->lastSetSourceTime() };
 }
 
-bool OutputManager::isEffectiveMirrorUuid(const QString &uuid) const
-{
-    if (uuid.isEmpty() || !m_outputGroupManager) {
-        return false;
-    }
-    const auto groups = m_outputGroupManager->effectiveGroups();
-    return std::any_of(groups.cbegin(), groups.cend(),
-                       [&uuid](const OutputGroupRuntime &group) {
-                           return group.mirrorUuids.contains(uuid);
-                       });
-}
-
-bool OutputManager::mirrorStatelessState(const WOutputState &state,
-                                         WOutputHelper::ExtraState &extraState) const
-{
-    auto *handle = state.output->handle();
-    if (!handle) {
-        return false;
-    }
-
-    if (!state.enabled) {
-        // Disabling a mirror head is how a client leaves copy mode for that one
-        // head; the group reconcile turns just this head into a normal output
-        // once the commit lands. Only the enabled flag is staged: a disable
-        // state carries no meaningful mode/scale/transform.
-        if (!handle->enabled) {
-            return false;
-        }
-        wlr_output_state_set_enabled(extraState.get(), false);
-        return true;
-    }
-
-    // Only stage the fields the client actually changed. A field that is not
-    // staged keeps the committed value, which is what the mirror had before.
-    bool changed = false;
-
-    // The head may have been switched off by DPMS and has to be woken up.
-    if (!handle->enabled) {
-        wlr_output_state_set_enabled(extraState.get(), true);
-        changed = true;
-    }
-
-    if (state.mode) {
-        if (handle->current_mode != state.mode) {
-            wlr_output_state_set_mode(extraState.get(), state.mode);
-            changed = true;
-        }
-    } else if (state.customModeSize.width() > 0 && state.customModeSize.height() > 0) {
-        if (handle->current_mode
-            || handle->width != state.customModeSize.width()
-            || handle->height != state.customModeSize.height()) {
-            wlr_output_state_set_custom_mode(extraState.get(),
-                                             state.customModeSize.width(),
-                                             state.customModeSize.height(),
-                                             state.customModeRefresh);
-            changed = true;
-        }
-    }
-
-    if (state.scale != handle->scale) {
-        wlr_output_state_set_scale(extraState.get(), state.scale);
-        changed = true;
-    }
-
-    if (static_cast<wl_output_transform>(state.transform) != handle->transform) {
-        wlr_output_state_set_transform(extraState.get(),
-                                       static_cast<wl_output_transform>(state.transform));
-        changed = true;
-    }
-
-    const bool adaptivesyncEnabled =
-        handle->adaptive_sync_status == WLR_OUTPUT_ADAPTIVE_SYNC_ENABLED;
-    if (state.adaptiveSyncEnabled != adaptivesyncEnabled) {
-        wlr_output_state_set_adaptive_sync_enabled(extraState.get(),
-                                                  state.adaptiveSyncEnabled);
-        changed = true;
-    }
-
-    return changed;
-}
-
 void OutputManager::registerOutput(LogicalOutput *output, bool addToLayout)
 {
     if (addToLayout && !m_rootContainer->primaryOutput())
@@ -659,10 +568,7 @@ void OutputManager::processOutputAdded(WOutput *output)
                 if (configurationReady(m_config)
                     && m_config->primaryOutputId() == outputId
                     && !currentPrimaryMatchesId(m_rootContainer, outputId)) {
-                    if (m_mirrorDelegatedPrimaryId.isEmpty()) {
-                        m_mirrorDelegatedPrimaryId = outputId;
-                    }
-                    setPrimaryOutput(source, /*updateDconfig=*/false);
+                    setPrimaryOutput(source);
                 }
                 updateModeFromGroups(resolvedGroups);
                 m_outputGroupManager->syncEffectiveState();
@@ -953,8 +859,8 @@ void OutputManager::backendStarted()
 
 void OutputManager::wakePoweredOffOutputs()
 {
-    for (auto *output : std::as_const(m_outputs)) {
-        auto *native = output ? output->output() : nullptr;
+    for (auto *head : outputHeads()) {
+        auto *native = head ? head->output() : nullptr;
         if (!native)
             continue;
         auto *wlrOutput = native->handle();
@@ -1001,6 +907,7 @@ void OutputManager::outputRemoved(WOutput *output)
     const bool wasSourceHead = owner->sourceHead() == head;
     const auto surfaces = workspaceSurfaces(owner);
     if (!wasSourceHead) {
+        removeHeadFromLayout(output);
         owner->detachHead(head);
         delete head;
         m_rootContainer->refreshOutput(owner);
@@ -1023,12 +930,9 @@ void OutputManager::outputRemoved(WOutput *output)
     }
 
     const bool removedConfiguredSingleOutput = onScreenRemoved(owner, surfaces);
-    if (!m_mirrorDelegatedPrimaryId.isEmpty()
-        && owner->getOutputId() == m_mirrorDelegatedPrimaryId) {
-        m_mirrorDelegatedPrimaryId.clear();
-    }
 
     if (replacement) {
+        removeHeadFromLayout(output);
         owner->detachHead(head);
         owner->setSourceHead(replacement);
         auto *layout = m_rootContainer->outputLayout();
@@ -1039,6 +943,7 @@ void OutputManager::outputRemoved(WOutput *output)
         delete head;
     } else {
         removeFromRootContainer(owner);
+        owner->detachHead(head);
         applyNormalizedLayout();
         delete head;
         destroyLogicalOutput(owner);
@@ -1236,10 +1141,6 @@ void OutputManager::destroyLogicalOutput(LogicalOutput *output, LogicalOutput *s
     }
     if (surfaceTarget && !surfaces.isEmpty())
         moveSurfaces(surfaces, surfaceTarget, output);
-    if (!m_mirrorDelegatedPrimaryId.isEmpty()
-        && output->getOutputId() == m_mirrorDelegatedPrimaryId) {
-        m_mirrorDelegatedPrimaryId.clear();
-    }
     m_outputs.removeOne(output);
     delete output;
 }
@@ -1515,16 +1416,6 @@ void OutputManager::restoreOutputConfig(WAYLIB_SERVER_NAMESPACE::WOutput *output
     config->setScale(scale);
 }
 
-int OutputManager::indexOf(WAYLIB_SERVER_NAMESPACE::WOutput *output) const
-{
-    for (int i = 0; i < m_outputs.size(); ++i) {
-        if (m_outputs.at(i)->output() == output) {
-            return i;
-        }
-    }
-    return -1;
-}
-
 OutputHead *OutputManager::outputHeadFor(WAYLIB_SERVER_NAMESPACE::WOutput *output) const
 {
     if (!output)
@@ -1587,22 +1478,10 @@ LogicalOutput *OutputManager::outputFor(WAYLIB_SERVER_NAMESPACE::WOutput *output
     return nullptr;
 }
 
-LogicalOutput *OutputManager::findOutputByName(const QString &name) const
-{
-    for (auto *head : outputHeads()) {
-        if (head && head->output() && head->output()->name() == name)
-            return qobject_cast<LogicalOutput *>(head->logicalOutput());
-    }
-    return nullptr;
-}
-
 LogicalOutput *OutputManager::findOutputById(const QString &id) const
 {
-    for (auto *output : std::as_const(m_outputs)) {
-        if (output && output->output() && output->getOutputId() == id) {
-            return output;
-        }
-    }
+    if (auto *head = outputHeadById(id))
+        return qobject_cast<LogicalOutput *>(head->logicalOutput());
     return nullptr;
 }
 
@@ -1689,24 +1568,28 @@ LogicalOutput *OutputManager::outputAtCursor() const
 
 void OutputManager::enableAllOutputs()
 {
+    auto *layout = m_rootContainer ? m_rootContainer->outputLayout() : nullptr;
     for (auto *output : std::as_const(m_outputs)) {
-        if (!output || !output->output()) {
+        if (!output)
             continue;
-        }
+        for (auto *head : output->heads()) {
+            auto *native = head ? head->output() : nullptr;
+            if (!native)
+                continue;
 
-        WOutputStateGuard state;
-        wlr_output_state_set_enabled(state.get(), true);
-        const bool ok = wlr_output_commit_state(output->output()->handle(), state.get());
-        if (!ok) {
-            qCWarning(lcTlOutput) << "Failed to enable output" << output->output()->name();
-            continue;
-        }
+            if (!native->isEnabled()) {
+                WOutputStateGuard state;
+                wlr_output_state_set_enabled(state.get(), true);
+                if (!wlr_output_commit_state(native->handle(), state.get())) {
+                    qCWarning(lcTlOutput) << "Failed to enable output" << native->name();
+                    continue;
+                }
+            }
 
-        if (auto *layout = m_rootContainer->outputLayout();
-            output->sourceHead()
-            && layout
-            && !layout->outputs().contains(output->output())) {
-            layout->autoAdd(output->output());
+            if (layout && head == output->sourceHead()
+                && !layout->outputs().contains(native)) {
+                layout->autoAdd(native);
+            }
         }
     }
 }
@@ -2015,27 +1898,13 @@ void OutputManager::reconcileOutputGroups()
 
     const QString configuredPrimaryId =
         configurationReady(m_config) ? m_config->primaryOutputId() : QString();
-    const QString desiredPrimaryId = !m_mirrorDelegatedPrimaryId.isEmpty()
-        ? m_mirrorDelegatedPrimaryId
-        : configuredPrimaryId;
-    if (!desiredPrimaryId.isEmpty()) {
-        OutputHead *desiredHead = outputHeadById(desiredPrimaryId);
+    if (!configuredPrimaryId.isEmpty()) {
+        OutputHead *desiredHead = outputHeadById(configuredPrimaryId);
         LogicalOutput *desiredPrimary = desiredHead
             ? qobject_cast<LogicalOutput *>(desiredHead->logicalOutput())
             : nullptr;
-        if (desiredHead && desiredHead->output() && desiredHead->output()->isEnabled()) {
-            if (desiredHead->sourceHead()) {
-                if (desiredPrimary) {
-                    if (m_mirrorDelegatedPrimaryId.isEmpty())
-                        m_mirrorDelegatedPrimaryId = desiredPrimaryId;
-                    setPrimaryOutput(desiredPrimary, /*updateDconfig=*/false);
-                }
-            } else if (desiredPrimary && desiredPrimary->sourceHead()) {
-                setPrimaryOutput(desiredPrimary, /*updateDconfig=*/false);
-                if (m_mirrorDelegatedPrimaryId == desiredPrimaryId)
-                    m_mirrorDelegatedPrimaryId.clear();
-            }
-        }
+        if (desiredPrimary && desiredHead->output() && desiredHead->output()->isEnabled())
+            setPrimaryOutput(desiredPrimary, /*updateDconfig=*/false);
     }
 
     bool copyActive = false;
@@ -2381,44 +2250,34 @@ void OutputManager::testOrApplyConfiguration(WOutputManagerV1 *protocol,
     m_pendingOutputConfig.protocol = protocol;
     m_pendingOutputConfig.owner = m_session;
 
-    // In copy mode a mirror head follows its source and is not an independent
-    // extension output: changing the source resolution or any per-head setting
-    // of a mirror (mode/scale/transform/adaptive-sync, or disabling it) must
-    // not tear the whole copy group down and re-create it after the commit.
-    // Every effective mirror head is therefore applied in place below
-    // (stateless apply): only the fields that actually changed are committed,
-    // the head never enters the layout, and a disabled mirror is turned into a
-    // normal output for that one head by the group reconcile that follows.
-    QSet<WOutput *> statelessMirrors;
     bool disabledLayoutOutput = false;
     bool hasEnabledLayoutOutput = false;
     for (const auto &state : std::as_const(states)) {
-        if (m_mode == Mode::Copy) {
-            OutputHead *head = outputHeadFor(state.output);
-            if (head && head->sourceHead() && isEffectiveMirrorUuid(head->uuid())) {
-                statelessMirrors.insert(state.output);
-                continue;
-            }
-        }
+        OutputHead *head = outputHeadFor(state.output);
+        if (!head || !head->output())
+            continue;
         if (!state.enabled) {
             disabledLayoutOutput |= state.output->isEnabled();
             continue;
         }
         hasEnabledLayoutOutput = true;
-        if (restoredFromSavedConfig) {
+        if (restoredFromSavedConfig)
             continue;
-        }
-        // Client-submitted positions are normalized layout coordinates.
-        originPositions.insert(state.output, QPoint(state.x, state.y) + m_layoutOrigin);
+        // Client-submitted positions are normalized layout coordinates. Only a
+        // source head owns a layout position; a mirror never does.
+        LogicalOutput *output = outputFor(state.output);
+        if (output && head == output->sourceHead())
+            originPositions.insert(state.output, QPoint(state.x, state.y) + m_layoutOrigin);
     }
 
     QPoint layoutOrigin = m_layoutOrigin;
     if ((restoredFromSavedConfig || disabledLayoutOutput) && hasEnabledLayoutOutput) {
         bool hasOrigin = false;
         for (const auto &state : std::as_const(states)) {
-            if (!state.enabled || statelessMirrors.contains(state.output)) {
+            OutputHead *head = outputHeadFor(state.output);
+            LogicalOutput *output = outputFor(state.output);
+            if (!state.enabled || !head || !output || head != output->sourceHead())
                 continue;
-            }
             const QPoint originPos = originPositions.value(
                 state.output, QPoint(state.x, state.y) + m_layoutOrigin);
             if (!hasOrigin) {
@@ -2431,9 +2290,10 @@ void OutputManager::testOrApplyConfiguration(WOutputManagerV1 *protocol,
         }
         if (hasOrigin) {
             for (auto &state : states) {
-                if (!state.enabled || statelessMirrors.contains(state.output)) {
+                OutputHead *head = outputHeadFor(state.output);
+                LogicalOutput *output = outputFor(state.output);
+                if (!state.enabled || !head || !output || head != output->sourceHead())
                     continue;
-                }
                 const QPoint originPos = originPositions.value(
                     state.output, QPoint(state.x, state.y) + m_layoutOrigin);
                 state.x = originPos.x() - layoutOrigin.x();
@@ -2443,7 +2303,6 @@ void OutputManager::testOrApplyConfiguration(WOutputManagerV1 *protocol,
     }
 
     m_pendingOutputConfig.states = states;
-    m_pendingOutputConfig.statelessMirrors = statelessMirrors;
     m_pendingOutputConfig.originPositions = originPositions;
     m_pendingOutputConfig.layoutOrigin = layoutOrigin;
     m_pendingOutputConfig.pendingCommits = 0;
@@ -2484,12 +2343,11 @@ void OutputManager::testOrApplyConfiguration(WOutputManagerV1 *protocol,
 
     for (const auto &state : std::as_const(states)) {
         LogicalOutput *outputObject = outputFor(state.output);
-        if (!outputObject) {
+        OutputHead *head = outputHeadFor(state.output);
+        if (!outputObject || !head || head != outputObject->sourceHead())
             continue;
-        }
-        if (!state.enabled && state.output->isEnabled()) {
+        if (!state.enabled && state.output->isEnabled())
             onScreenDisabled(outputObject, workspaceSurfaces(outputObject));
-        }
     }
 
     // Commit in two phases: enable first, then disable, so the layout never
@@ -2500,17 +2358,8 @@ void OutputManager::testOrApplyConfiguration(WOutputManagerV1 *protocol,
 
     for (const auto &state : std::as_const(orderedStates)) {
         OutputHead *head = outputHeadFor(state.output);
-        if (!head) {
+        if (!head)
             continue;
-        }
-        const bool statelessMirror = statelessMirrors.contains(state.output);
-
-        WOutputHelper::ExtraState extraState;
-        if (statelessMirror) {
-            if (!mirrorStatelessState(state, extraState)) {
-                continue;
-            }
-        }
 
         WOutputViewport *viewport = ownOutputViewport(state.output);
         if (!viewport) {
@@ -2525,7 +2374,9 @@ void OutputManager::testOrApplyConfiguration(WOutputManagerV1 *protocol,
             return;
         }
 
-        if (state.enabled && !statelessMirror) {
+        LogicalOutput *output = outputFor(state.output);
+        const bool sourceHead = output && head == output->sourceHead();
+        if (state.enabled && sourceHead) {
             auto *layout = m_rootContainer->outputLayout();
             if (!layout || !m_rootContainer->outputs().contains(outputFor(state.output))) {
                 qCWarning(lcTlCore)
@@ -2543,22 +2394,23 @@ void OutputManager::testOrApplyConfiguration(WOutputManagerV1 *protocol,
             return;
         }
 
-        if (!statelessMirror) {
-            wlr_output_state_set_enabled(extraState.get(), state.enabled);
-            if (state.enabled) {
-                if (state.mode) {
-                    wlr_output_state_set_mode(extraState.get(), state.mode);
-                } else {
-                    wlr_output_state_set_custom_mode(
-                        extraState.get(),
-                        state.customModeSize.width(),
-                        state.customModeSize.height(),
-                        state.customModeRefresh);
-                }
-                wlr_output_state_set_scale(extraState.get(), state.scale);
-                wlr_output_state_set_adaptive_sync_enabled(
-                    extraState.get(), state.adaptiveSyncEnabled);
+        WOutputHelper::ExtraState extraState;
+        wlr_output_state_set_enabled(extraState.get(), state.enabled);
+        if (state.enabled) {
+            if (state.mode) {
+                wlr_output_state_set_mode(extraState.get(), state.mode);
+            } else {
+                wlr_output_state_set_custom_mode(
+                    extraState.get(),
+                    state.customModeSize.width(),
+                    state.customModeSize.height(),
+                    state.customModeRefresh);
             }
+            wlr_output_state_set_scale(extraState.get(), state.scale);
+            wlr_output_state_set_transform(
+                extraState.get(), static_cast<wl_output_transform>(state.transform));
+            wlr_output_state_set_adaptive_sync_enabled(
+                extraState.get(), state.adaptiveSyncEnabled);
         }
 
         if (!outputHelper->setExtraState(extraState)) {
@@ -2568,13 +2420,14 @@ void OutputManager::testOrApplyConfiguration(WOutputManagerV1 *protocol,
             return;
         }
 
-        if (!statelessMirror) {
-            if (state.enabled) {
-                head->applyPendingGeometry(false);
+        if (state.enabled) {
+            head->applyPendingGeometry(false);
+            // The source head drives the logical output rotation animation;
+            // a mirror only applies its own transform to the presentation.
+            if (sourceHead)
                 head->rotationOutput(state.transform);
-            } else {
-                head->applyPendingGeometry();
-            }
+            else
+                head->setViewportRotation(state.transform);
         } else {
             head->applyPendingGeometry();
         }
@@ -2592,8 +2445,7 @@ void OutputManager::testOrApplyConfiguration(WOutputManagerV1 *protocol,
              viewport,
              output = QPointer<WOutput>(state.output),
              outputPosition,
-             enabled,
-             statelessMirror](bool success, WOutputHelper::ExtraState committedState) {
+             enabled](bool success, WOutputHelper::ExtraState committedState) {
                 if (self) {
                     self->handleOutputCommit(success,
                                              committedState,
@@ -2604,8 +2456,7 @@ void OutputManager::testOrApplyConfiguration(WOutputManagerV1 *protocol,
                                              viewport,
                                              output,
                                              outputPosition,
-                                             enabled,
-                                             statelessMirror);
+                                             enabled);
                 }
             },
             WOutputHelper::AfterCommitStage);
@@ -2660,8 +2511,7 @@ void OutputManager::handleOutputCommit(
     WAYLIB_SERVER_NAMESPACE::WOutputViewport *viewport,
     QPointer<WAYLIB_SERVER_NAMESPACE::WOutput> output,
     QPoint outputPosition,
-    bool enabled,
-    bool statelessMirror)
+    bool enabled)
 {
     const bool currentRequest = m_sessionGeneration == generation
         && m_pendingOutputConfig.config == pendingConfig
@@ -2671,29 +2521,20 @@ void OutputManager::handleOutputCommit(
     const bool lastInFlight = (--m_inFlightOutputCommits <= 0);
     if (committedState == extraState) {
         if (success && output) {
-            // A mirror must not enter the layout while copy mode is still
-            // active: adding it would transiently publish a wl_output global
-            // and let clients race requests against the global's destruction
-            // when the copy group is restored. The membership is evaluated on
-            // demand, not gated on the pending configuration still being the
-            // current one, because a hardware commit can finish after its
-            // request has already been superseded. A stateless mirror commit
-            // also never changes layout membership, so it is skipped entirely.
-            bool isTransientMirror = statelessMirror;
-            if (!isTransientMirror) {
-                if (auto *head = outputHeadFor(output))
-                    isTransientMirror = isEffectiveMirrorUuid(head->uuid());
-            }
-            auto *layout = m_rootContainer->outputLayout();
-            if (layout && enabled && !isTransientMirror
-                && !layout->outputs().contains(output)) {
-                layout->add(output, outputPosition);
-            } else if (layout && enabled && !isTransientMirror
-                       && layout->outputs().contains(output)) {
-                layout->move(output, outputPosition);
-            } else if (layout && !enabled
-                       && layout->outputs().contains(output)) {
-                layout->remove(output);
+            if (auto *head = outputHeadFor(output)) {
+                LogicalOutput *logical = outputFor(output);
+                const bool sourceHead = logical && head == logical->sourceHead();
+                auto *layout = m_rootContainer->outputLayout();
+                if (layout && sourceHead) {
+                    if (enabled && !layout->outputs().contains(output))
+                        layout->add(output, outputPosition);
+                    else if (enabled && layout->outputs().contains(output))
+                        layout->move(output, outputPosition);
+                    else if (!enabled && layout->outputs().contains(output))
+                        layout->remove(output);
+                } else if (layout && !enabled && layout->outputs().contains(output)) {
+                    layout->remove(output);
+                }
             }
         }
         if (!success && output) {
@@ -2756,16 +2597,14 @@ void OutputManager::answerPendingConfiguration(bool ok)
             if (!output || !output->output()) {
                 continue;
             }
-            if (state.enabled) {
+            OutputHead *head = outputHeadFor(state.output);
+            const bool sourceHead = head && head == output->sourceHead();
+            if (state.enabled && sourceHead) {
                 onScreenEnabled(output);
             }
-
-            OutputHead *head = outputHeadFor(state.output);
-            const bool statelessMirror =
-                m_pendingOutputConfig.statelessMirrors.contains(state.output);
             auto *outputConfig = head ? head->config() : output->config();
             QPoint originPos;
-            if (state.enabled && !statelessMirror) {
+            if (state.enabled && sourceHead) {
                 const QPoint statePos(state.x, state.y);
                 originPos = m_pendingOutputConfig.originPositions.value(
                     state.output, statePos + m_pendingOutputConfig.layoutOrigin);
@@ -2783,11 +2622,9 @@ void OutputManager::answerPendingConfiguration(bool ok)
             if (!state.enabled || !outputConfig) {
                 continue;
             }
-            // A stateless mirror is not in the layout, so its position is
-            // meaningless and must not be persisted from the submitted state.
-            // A single layout output also keeps its saved multi-screen
-            // coordinate; the normalized layout position is applied separately.
-            if (!statelessMirror && layoutOutputCount > 1) {
+            // Only the source head persists a layout position; a mirror head
+            // never owns a desktop position.
+            if (sourceHead && layoutOutputCount > 1) {
                 setOutputConfigPosition(outputConfig, originPos);
             }
             // A pending state may omit the mode (meaning "leave it alone");
@@ -2843,37 +2680,30 @@ bool OutputManager::restoreConfiguredSingleOutput(const QList<SurfaceWrapper *> 
         return false;
     }
 
-    for (auto *output : std::as_const(m_rootContainer->outputs())) {
-        if (!output || !output->output()) {
+    auto *layout = m_rootContainer->outputLayout();
+    for (auto *head : outputHeads()) {
+        auto *native = head ? head->output() : nullptr;
+        if (!native)
+            continue;
+        const bool selected = head->getOutputId() == m_config->singleOutputId();
+        if (selected) {
+            if (!native->isEnabled())
+                head->enable();
+            if (native->isEnabled() && layout && !layout->outputs().contains(native))
+                layout->autoAdd(native);
             continue;
         }
-        if (output == singleOutput) {
-            if (!output->output()->isEnabled()) {
-                output->enable();
-            }
-            if (auto *layout = m_rootContainer->outputLayout();
-                output->output()->isEnabled()
-                && layout
-                && !layout->outputs().contains(output->output())) {
-                layout->autoAdd(output->output());
-            }
-            continue;
-        }
-        if (output->output()->isEnabled()) {
+        if (native->isEnabled()) {
             WOutputStateGuard state;
             wlr_output_state_set_enabled(state.get(), false);
-            const bool committed = wlr_output_commit_state(output->output()->handle(), state.get());
+            const bool committed = wlr_output_commit_state(native->handle(), state.get());
             if (!committed) {
                 qCWarning(lcTlOutput) << "Failed to disable non-selected output while restoring single-output display"
-                                      << output->output()->name();
+                                      << native->name();
             }
         }
-        if (auto *layout = m_rootContainer->outputLayout();
-            !output->output()->isEnabled()
-            && layout
-            && layout->outputs().contains(output->output())) {
-            layout->remove(output->output());
-        }
+        if (!native->isEnabled() && layout && layout->outputs().contains(native))
+            layout->remove(native);
     }
 
     applyNormalizedLayout();
@@ -2890,20 +2720,18 @@ void OutputManager::clearSingleOutputConfig()
 void OutputManager::storeSingleOutputConfig()
 {
     QString singleOutputId;
-    int enabledOutputCount = 0;
-    if (m_rootContainer) {
-        for (auto *output : std::as_const(m_rootContainer->outputs())) {
-            if (!output || !output->output() || !output->output()->isEnabled()) {
-                continue;
-            }
+    int enabledHeadCount = 0;
+    for (auto *head : outputHeads()) {
+        auto *native = head ? head->output() : nullptr;
+        if (!native || !native->isEnabled())
+            continue;
 
-            enabledOutputCount++;
-            if (enabledOutputCount == 1) {
-                singleOutputId = output->getOutputId();
-            } else {
-                singleOutputId.clear();
-                break;
-            }
+        enabledHeadCount++;
+        if (enabledHeadCount == 1) {
+            singleOutputId = head->getOutputId();
+        } else {
+            singleOutputId.clear();
+            break;
         }
     }
 

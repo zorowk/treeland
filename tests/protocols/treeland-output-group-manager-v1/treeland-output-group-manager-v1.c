@@ -950,10 +950,10 @@ static int set_source_sequence_dissolve_verify(struct test_ctx *ctx)
     return ctx->queued.removed_count == 1;
 }
 
-// Reconfiguring the outputs through wlr-output-management tears copy mode down
-// and re-applies it from the groups. The protocol state must end up matching
-// what is actually rendered, also when the apply changes nothing about output
-// availability (here: the mirror head only moves).
+// Reconfiguring the outputs through wlr-output-management keeps copy mode and
+// re-applies it from the groups. The protocol state must end up matching what
+// is actually rendered. A mirror position is ignored; only its own head fields
+// are committed.
 static int run_output_management_apply(struct test_ctx *ctx)
 {
     if (!ctx->wlrManager || !ctx->headsDone || !read_server_state(ctx))
