@@ -5,7 +5,7 @@
 #include "session/session.h"
 #include "common/treelandlogging.h"
 
-#include "output/output.h"
+#include "output/logicaloutput.h"
 #include "workspace/workspace.h"
 #include "rootsurfacecontainer.h"
 #include "shellhandler.h"
@@ -198,7 +198,7 @@ void IMCandidatePanelManager::applyInitialPositionAtCursor()
     arrangeIMCandidatePanels(output, pos);
 }
 
-void IMCandidatePanelManager::arrangeIMCandidatePanels(Output *output, const QPointF &basePos)
+void IMCandidatePanelManager::arrangeIMCandidatePanels(LogicalOutput *output, const QPointF &basePos)
 {
     for (auto *wrapper : m_imCandidatePanels) {
         auto normalGeo = wrapper->normalGeometry();

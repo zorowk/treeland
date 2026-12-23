@@ -4,7 +4,7 @@
 #include "outputuuidmanagerinterfacev1.h"
 
 #include "core/waylandserver.h"
-#include "output.h"
+#include "output/logicaloutput.h"
 #include "qwayland-server-treeland-output-uuid-unstable-v1.h"
 #include "qwayland-server-treeland-output-uuid-head-unstable-v1.h"
 

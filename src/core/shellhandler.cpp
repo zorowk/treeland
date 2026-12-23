@@ -17,7 +17,7 @@
 #include "modules/layer-shell-extension/layershellextensionmanagerinterfacev1.h"
 #include "modules/wine-window-management/winewindowmanagement.h"
 #include "modules/wine-window-state/winewindowstate.h"
-#include "output/output.h"
+#include "output/logicaloutput.h"
 #include "rootsurfacecontainer.h"
 #include "core/waylandserver.h"
 #include "showdesktop/showdesktop.h"
@@ -136,10 +136,10 @@ ShellHandler::ShellHandler(RootSurfaceContainer *rootContainer, [[maybe_unused]]
 }
 
 #ifndef DISABLE_XWAYLAND
-void ShellHandler::watchXWaylandDesktopOutput(Output *output)
+void ShellHandler::watchXWaylandDesktopOutput(LogicalOutput *output)
 {
     connect(output,
-            &Output::exclusiveZoneChanged,
+            &LogicalOutput::exclusiveZoneChanged,
             this,
             &ShellHandler::updateXWaylandDesktopProperties,
             Qt::UniqueConnection);

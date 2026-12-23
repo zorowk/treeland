@@ -29,7 +29,7 @@
 #include "input/inputmanager.h"
 #include "wallpaper/wallpapermanager.h"
 #include "workspace/workspace.h"
-#include "output/output.h"
+#include "output/logicaloutput.h"
 #include "outputconfig.hpp"
 #include <woutput.h>
 #include "core/rootsurfacecontainer.h"

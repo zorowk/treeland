@@ -22,7 +22,7 @@ ItemSelector::ItemSelector(QQuickItem *parent)
     m_defaultFilter = [](QQuickItem *item, ItemSelector::ItemTypes selectionHint) {
         if (!item->isVisible())
             return false;
-        if (qobject_cast<WOutputItem *>(item) && selectionHint.testFlag(ItemType::Output)) {
+        if (qobject_cast<WOutputItem *>(item) && selectionHint.testFlag(ItemType::LogicalOutput)) {
             return true;
         } else if (qobject_cast<WSurfaceItemContent *>(item)
                    && selectionHint.testFlag(ItemType::Surface)) {

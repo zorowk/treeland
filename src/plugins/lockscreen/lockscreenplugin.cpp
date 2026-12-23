@@ -5,7 +5,7 @@
 
 #include "core/qmlengine.h"
 #include "interfaces/proxyinterface.h"
-#include "output/output.h"
+#include "output/logicaloutput.h"
 #include "core/waylandserver.h"
 
 void LockScreenPlugin::initialize(TreelandProxyInterface *proxy)
@@ -21,7 +21,7 @@ void LockScreenPlugin::shutdown()
     m_proxy = nullptr;
 }
 
-QQuickItem *LockScreenPlugin::createLockScreen(Output *output, QQuickItem *parent)
+QQuickItem *LockScreenPlugin::createLockScreen(LogicalOutput *output, QQuickItem *parent)
 {
     return m_proxy->qmlEngine()->createComponent(
         m_lockscreenComponent,

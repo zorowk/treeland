@@ -3,7 +3,7 @@
 
 #include "surface/surfacecontainer.h"
 
-#include "output/output.h"
+#include "output/logicaloutput.h"
 #include "core/rootsurfacecontainer.h"
 #include "common/treelandlogging.h"
 
@@ -183,7 +183,7 @@ void SurfaceContainer::removeSurface(SurfaceWrapper *surface)
     doRemoveSurface(surface, true);
 }
 
-void SurfaceContainer::addOutput(Output *output)
+void SurfaceContainer::addOutput(LogicalOutput *output)
 {
     // Allow all outputs to manage surface containers, ensuring support
     // for both Primary and Proxy (Copy Mode) displays.
@@ -193,7 +193,7 @@ void SurfaceContainer::addOutput(Output *output)
     }
 }
 
-void SurfaceContainer::removeOutput(Output *output)
+void SurfaceContainer::removeOutput(LogicalOutput *output)
 {
     const auto subContainers = this->subContainers();
     for (auto sub : subContainers) {

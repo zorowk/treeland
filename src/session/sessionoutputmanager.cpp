@@ -9,7 +9,7 @@
 #include "common/treelandlogging.h"
 #include "core/rootsurfacecontainer.h"
 #include "output/outputmanager.h"
-#include "output/output.h"
+#include "output/logicaloutput.h"
 #include "outputconfig.hpp"
 #include "treelandconfig.hpp"
 
@@ -119,7 +119,7 @@ qreal SessionOutputManager::scaleAt(const QPointF &position)
     return effectiveScale();
 }
 
-QPointF SessionOutputManager::defaultPosition(Output *target)
+QPointF SessionOutputManager::defaultPosition(LogicalOutput *target)
 {
     qreal x = 0;
     for (auto *output : m_hardware->outputs()) {
@@ -166,8 +166,8 @@ void SessionOutputManager::setPrimaryOutput(const QString &name)
     }
 }
 
-void SessionOutputManager::applyColor(Output *output, qreal brightness, uint32_t temperature,
-                                     std::function<void(Output::CommitColorResult)> completed)
+void SessionOutputManager::applyColor(LogicalOutput *output, qreal brightness, uint32_t temperature,
+                                     std::function<void(LogicalOutput::CommitColorResult)> completed)
 {
     m_channel->applyColor(output, brightness, temperature, std::move(completed));
 }
@@ -209,7 +209,7 @@ void SessionOutputManager::requestConfiguration(wlr_output_configuration_v1 *con
     m_channel->configure(m_protocol, configuration, onlyTest);
 }
 
-SessionOutput *SessionOutputManager::outputState(Output *output)
+SessionOutput *SessionOutputManager::outputState(LogicalOutput *output)
 {
     if (auto *state = m_outputs.value(output))
         return state;
@@ -225,7 +225,7 @@ SessionOutput *SessionOutputManager::outputState(Output *output)
     return state;
 }
 
-SessionOutput::SessionOutput(SessionOutputManager *manager, Output *output)
+SessionOutput::SessionOutput(SessionOutputManager *manager, LogicalOutput *output)
     : QObject(manager)
     , m_windows(new SurfaceListModel(this))
     , m_minimized(new SurfaceFilterModel(m_windows))

@@ -8,7 +8,7 @@
 #include "session/session.h"
 #include "session/sessionmanager.h"
 #include "workspace/workspace.h"
-#include "output/output.h"
+#include "output/logicaloutput.h"
 #include <woutput.h>
 #include "treelanduserconfig.hpp"
 #include <wbackend.h>

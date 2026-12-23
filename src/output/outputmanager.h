@@ -22,7 +22,7 @@
 #include <memory>
 #include <optional>
 
-class Output;
+class LogicalOutput;
 class OutputConfig;
 class OutputGroupManagerInterfaceV1;
 class PlacementTracker;
@@ -66,9 +66,9 @@ public:
                            QObject *parent = nullptr);
     ~OutputManager() override;
 
-    QList<Output *> activeLayoutOutputs() const;
+    QList<LogicalOutput *> activeLayoutOutputs() const;
     QString outputLayoutId() const;
-    Output *findActiveOutput(const QString &outputId, const QRectF &preferredGeometry = QRectF()) const;
+    LogicalOutput *findActiveOutput(const QString &outputId, const QRectF &preferredGeometry = QRectF()) const;
 
     Mode mode() const;
     // The cursor placement belongs to the startup: before the initial output scan
@@ -84,11 +84,11 @@ public:
                               SessionManager *sessionManager);
     WAYLIB_SERVER_NAMESPACE::WXdgOutputManager *xwaylandOutputManager() const;
 
-    QList<SurfaceWrapper *> workspaceSurfaces(Output *filterOutput = nullptr) const;
-    Output *outputFor(WAYLIB_SERVER_NAMESPACE::WOutput *output) const;
-    Output *outputAtCursor() const;
-    void setPrimaryOutput(Output *output, bool updateDconfig = false);
-    const QList<Output *> &outputs() const;
+    QList<SurfaceWrapper *> workspaceSurfaces(LogicalOutput *filterOutput = nullptr) const;
+    LogicalOutput *outputFor(WAYLIB_SERVER_NAMESPACE::WOutput *output) const;
+    LogicalOutput *outputAtCursor() const;
+    void setPrimaryOutput(LogicalOutput *output, bool updateDconfig = false);
+    const QList<LogicalOutput *> &outputs() const;
     void requestAdditionalOutputs();
     void applyMode(Mode mode);
     void wakePoweredOffOutputs();
@@ -104,7 +104,7 @@ public:
                                     qlonglong lastSetSourceTime) override;
     void applyOutputGroups() override;
 
-    Output *findOutputByUuid(const QString &uuid) const;
+    LogicalOutput *findOutputByUuid(const QString &uuid) const;
 
 Q_SIGNALS:
     void modeChanged();
@@ -126,10 +126,10 @@ private:
     void outputAdded(WAYLIB_SERVER_NAMESPACE::WOutput *output);
     void outputRemoved(WAYLIB_SERVER_NAMESPACE::WOutput *output);
     void processOutputAdded(WAYLIB_SERVER_NAMESPACE::WOutput *output);
-    void onScreenAdded(Output *output, const QList<SurfaceWrapper *> &surfaces);
-    bool onScreenRemoved(Output *output, const QList<SurfaceWrapper *> &surfaces);
-    void onScreenDisabled(Output *output, const QList<SurfaceWrapper *> &surfaces);
-    void onScreenEnabled(Output *output);
+    void onScreenAdded(LogicalOutput *output, const QList<SurfaceWrapper *> &surfaces);
+    bool onScreenRemoved(LogicalOutput *output, const QList<SurfaceWrapper *> &surfaces);
+    void onScreenDisabled(LogicalOutput *output, const QList<SurfaceWrapper *> &surfaces);
+    void onScreenEnabled(LogicalOutput *output);
 
     bool restoreConfiguredSingleOutput(const QList<SurfaceWrapper *> &surfaces, bool updatePrimaryOutputConfig = false);
     void storeSingleOutputConfig();
@@ -137,17 +137,17 @@ private:
     // Converts the mirror at INDEX back to a normal output. The replacement only
     // enters the layout when the output is enabled, so a disabled output never
     // publishes a wl_output global.
-    Output *convertMirrorToNormal(int index);
+    LogicalOutput *convertMirrorToNormal(int index);
     void notifyOutputGroupsChanged();
 
-    Output *createNormalOutput(WAYLIB_SERVER_NAMESPACE::WOutput *output);
-    Output *createCopyOutput(WAYLIB_SERVER_NAMESPACE::WOutput *output, Output *proxy);
-    void registerOutput(Output *output, bool addToLayout);
-    Output *createAndRegisterNormalOutput(WAYLIB_SERVER_NAMESPACE::WOutput *output,
+    LogicalOutput *createNormalOutput(WAYLIB_SERVER_NAMESPACE::WOutput *output);
+    LogicalOutput *createCopyOutput(WAYLIB_SERVER_NAMESPACE::WOutput *output, LogicalOutput *proxy);
+    void registerOutput(LogicalOutput *output, bool addToLayout);
+    LogicalOutput *createAndRegisterNormalOutput(WAYLIB_SERVER_NAMESPACE::WOutput *output,
                                           bool disabledForSingleOutput,
                                           bool deferEnable = false);
-    Output *createAndRegisterMirrorOutput(WAYLIB_SERVER_NAMESPACE::WOutput *output,
-                                          Output *source);
+    LogicalOutput *createAndRegisterMirrorOutput(WAYLIB_SERVER_NAMESPACE::WOutput *output,
+                                          LogicalOutput *source);
     void connectOutputSignals(WAYLIB_SERVER_NAMESPACE::WOutput *output);
     OutputGroupMemberInfo memberInfoFor(OutputConfig *config) const;
     void updateModeFromGroups(const QList<OutputGroupRuntime> &groups);
@@ -164,11 +164,11 @@ private:
     // reacts to it.
     bool mirrorStatelessState(const WAYLIB_SERVER_NAMESPACE::WOutputState &state,
                               WAYLIB_SERVER_NAMESPACE::WOutputHelper::ExtraState &extraState) const;
-    bool ensureInRootContainer(Output *output);
+    bool ensureInRootContainer(LogicalOutput *output);
     // Moves the primary output off `output` when it is the current primary.
     // Must run before the per-output surface containers of `output` are torn down.
-    void movePrimaryOutputAwayFrom(const Output *output);
-    void removeFromRootContainer(Output *output);
+    void movePrimaryOutputAwayFrom(const LogicalOutput *output);
+    void removeFromRootContainer(LogicalOutput *output);
     void removeFromRootContainer(WAYLIB_SERVER_NAMESPACE::WOutput *output);
     WAYLIB_SERVER_NAMESPACE::WOutputViewport *ownOutputViewport(
         WAYLIB_SERVER_NAMESPACE::WOutput *output) const;
@@ -177,13 +177,13 @@ private:
     // backend rejects it.
     bool testOutputState(const WAYLIB_SERVER_NAMESPACE::WOutputState &state) const;
     void moveSurfaces(const QList<SurfaceWrapper *> &surfaces,
-                      Output *targetOutput,
-                      Output *sourceOutput);
-    void saveCurrentConfig(Output *output);
-    void publishOutput(Output *outputObject);
+                      LogicalOutput *targetOutput,
+                      LogicalOutput *sourceOutput);
+    void saveCurrentConfig(LogicalOutput *output);
+    void publishOutput(LogicalOutput *outputObject);
     void restoreOutputConfig(WAYLIB_SERVER_NAMESPACE::WOutput *output,
-                             Output *outputObject);
-    void restoreExtensionOutput(Output *outputObject);
+                             LogicalOutput *outputObject);
+    void restoreExtensionOutput(LogicalOutput *outputObject);
     void applyNormalizedLayout(
         const QHash<WAYLIB_SERVER_NAMESPACE::WOutput *, QPoint> &knownOrigins =
             {});
@@ -199,14 +199,14 @@ private:
                             bool enabled,
                             bool statelessMirror = false);
     int indexOf(WAYLIB_SERVER_NAMESPACE::WOutput *output) const;
-    Output *findOutputByName(const QString &name) const;
-    Output *findOutputById(const QString &id) const;
+    LogicalOutput *findOutputByName(const QString &name) const;
+    LogicalOutput *findOutputById(const QString &id) const;
     void allowNonDrmOutputAutoChangeMode(WAYLIB_SERVER_NAMESPACE::WOutput *output);
     void enableAllOutputs();
     void restoreExtensionModeFromConfig();
     void finishInitialOutputScanIfReady();
-    Output *findFirstAvailableOutput(Output *excludeOutput) const;
-    void switchPrimaryOutput(Output *from, Output *to, const QList<SurfaceWrapper *> &surfaces);
+    LogicalOutput *findFirstAvailableOutput(LogicalOutput *excludeOutput) const;
+    void switchPrimaryOutput(LogicalOutput *from, LogicalOutput *to, const QList<SurfaceWrapper *> &surfaces);
     void onPrimaryOutputConfigChanged();
     RootSurfaceContainer *m_rootContainer = nullptr;
     TreelandConfig *const m_config;
@@ -236,7 +236,7 @@ private:
     // for that echo.
     QHash<QString, OutputGroupMemberInfo> m_groupMembership;
     QString m_mirrorDelegatedPrimaryId;
-    QList<Output *> m_outputs;
+    QList<LogicalOutput *> m_outputs;
     QPoint m_layoutOrigin;
     QList<WAYLIB_SERVER_NAMESPACE::WOutput *> m_initialOutputs;
     QMap<WAYLIB_SERVER_NAMESPACE::WOutput *, OutputConfig *> m_pendingOutputs;

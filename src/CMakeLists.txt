@@ -222,8 +222,10 @@ qt_add_qml_module(libtreeland
         modules/resource/treelandremotesource.h
         modules/resource/treelanddebugsocket.cpp
         modules/resource/treelanddebugsocket.h
-        output/output.cpp
-        output/output.h
+        output/logicaloutput.cpp
+        output/logicaloutput.h
+        output/outputhead.cpp
+        output/outputhead.h
         output/backlight.h
         output/backlight.cpp
         output/outputmanager.cpp

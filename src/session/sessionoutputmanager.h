@@ -3,7 +3,7 @@
 
 #pragma once
 
-#include "output/output.h"
+#include "output/logicaloutput.h"
 
 #include <woutputmanagerv1.h>
 
@@ -16,7 +16,7 @@
 #include <QString>
 #include <QPointer>
 
-class Output;
+class LogicalOutput;
 class OutputConfig;
 class TreelandConfig;
 class DesktopSurfaceModel;
@@ -30,7 +30,7 @@ WAYLIB_SERVER_BEGIN_NAMESPACE
 class WBackend;
 WAYLIB_SERVER_END_NAMESPACE
 
-Q_MOC_INCLUDE("output/output.h")
+Q_MOC_INCLUDE("output/logicaloutput.h")
 Q_MOC_INCLUDE(<woutput.h>)
 
 class SessionOutput : public QObject
@@ -42,7 +42,7 @@ class SessionOutput : public QObject
     Q_PROPERTY(QMargins exclusiveZone READ exclusiveZone NOTIFY exclusiveZoneChanged FINAL)
     Q_PROPERTY(QRectF validGeometry READ validGeometry NOTIFY validGeometryChanged FINAL)
 public:
-    SessionOutput(SessionOutputManager *manager, Output *output);
+    SessionOutput(SessionOutputManager *manager, LogicalOutput *output);
 
     QMargins exclusiveZone() const { return m_exclusiveZone; };
     QRectF geometry() const;
@@ -63,7 +63,7 @@ private:
     void addExclusiveZone(Qt::Edge edge, int value);
     SurfaceListModel *m_windows = nullptr;
     SurfaceFilterModel *m_minimized = nullptr;
-    QPointer<Output> m_output;
+    QPointer<LogicalOutput> m_output;
     DesktopSurfaceModel *const m_surfaces = nullptr;
     QList<QPointer<SurfaceWrapper>> m_layers;
     QMargins m_exclusiveZone;
@@ -85,18 +85,18 @@ public:
     DesktopSurfaceModel *surfaceRegistry() const { return m_surfaces; };
     bool hardwareAttached() const ;
     OutputConfig *config(const QString &outputId);
-    SessionOutput *outputState(Output *output);
+    SessionOutput *outputState(LogicalOutput *output);
     WAYLIB_SERVER_NAMESPACE::WOutputManagerV1 *protocol() const { return m_protocol; }
     void refresh();
     Q_INVOKABLE void setScale(WAYLIB_SERVER_NAMESPACE::WOutput *output, qreal scale);
     qreal effectiveScale() const;
     bool hasOutputs() const;
     qreal scaleAt(const QPointF &position);
-    QPointF defaultPosition(Output *output);
+    QPointF defaultPosition(LogicalOutput *output);
     QString primaryOutputName() const;
     void setPrimaryOutput(const QString &name);
-    void applyColor(Output *output, qreal brightness, uint32_t temperature,
-                    std::function<void(Output::CommitColorResult)> completed);
+    void applyColor(LogicalOutput *output, qreal brightness, uint32_t temperature,
+                    std::function<void(LogicalOutput::CommitColorResult)> completed);
 
 Q_SIGNALS:
     void desktopGeometryChanged();
@@ -113,5 +113,5 @@ private:
     OutputManager *const m_hardware = nullptr;
     WAYLIB_SERVER_NAMESPACE::WOutputManagerV1 *m_protocol = nullptr;
     QHash<QString, OutputConfig *> m_configs;
-    QHash<Output *, SessionOutput *> m_outputs;
+    QHash<LogicalOutput *, SessionOutput *> m_outputs;
 };

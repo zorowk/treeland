@@ -78,8 +78,8 @@ private Q_SLOTS:
 #endif
 
 public:
-    void addOutput(Output *output) override;
-    void removeOutput(Output *output) override;
+    void addOutput(LogicalOutput *output) override;
+    void removeOutput(LogicalOutput *output) override;
 
 private:
     void onLockChanged(bool locked);
@@ -87,11 +87,11 @@ private:
     void createLoginView();
     void destroyLoginView();
     void repositionLoginView();
-    Output *followerOutput() const;
+    LogicalOutput *followerOutput() const;
 
     ILockScreen *m_impl{ nullptr };
     GreeterProxy *m_greeterProxy{ nullptr };
-    std::map<Output *, std::unique_ptr<QQuickItem, void (*)(QQuickItem *)>> m_components;
+    std::map<LogicalOutput *, std::unique_ptr<QQuickItem, void (*)(QQuickItem *)>> m_components;
     std::unique_ptr<QTimer> m_delayTimer;
 #ifdef EXT_SESSION_LOCK_V1
     std::map<WOutputItem *, std::unique_ptr<WSessionLockSurface, std::function<void(WSessionLockSurface*)>>> m_lockSurfaces;

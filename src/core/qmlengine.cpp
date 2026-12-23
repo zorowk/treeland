@@ -7,7 +7,7 @@
 #include "common/treelandlogging.h"
 #include "core/rootsurfacecontainer.h"
 #include "modules/capture/capture.h"
-#include "output/output.h"
+#include "output/logicaloutput.h"
 #include "surface/surfacewrapper.h"
 #include "workspace/workspace.h"
 
@@ -126,7 +126,7 @@ QQuickItem *QmlEngine::createBorder(SurfaceWrapper *surface, QQuickItem *parent)
                            { { "surface", QVariant::fromValue(surface) } });
 }
 
-QQuickItem *QmlEngine::createTaskBar(Output *output, QQuickItem *parent)
+QQuickItem *QmlEngine::createTaskBar(LogicalOutput *output, QQuickItem *parent)
 {
     return createComponent(taskBarComponent, parent, { { "output", QVariant::fromValue(output) } });
 }
@@ -136,7 +136,7 @@ QQuickItem *QmlEngine::createXdgShadow(QQuickItem *parent)
     return createComponent(xdgShadowComponent, parent);
 }
 
-QQuickItem *QmlEngine::createTaskSwitcher(Output *output, QQuickItem *parent, DesktopEnvironment *desktop)
+QQuickItem *QmlEngine::createTaskSwitcher(LogicalOutput *output, QQuickItem *parent, DesktopEnvironment *desktop)
 {
     return createComponent(taskSwitchComponent,
                            parent,
@@ -211,7 +211,7 @@ QQuickItem *QmlEngine::createLaunchpadAnimation(SurfaceWrapper *surface,
 }
 
 QQuickItem *QmlEngine::createLaunchpadCover(SurfaceWrapper *surface,
-                                            Output *output,
+                                            LogicalOutput *output,
                                             QQuickItem *parent)
 {
     return createComponent(launchpadCoverComponent,
@@ -237,7 +237,7 @@ QQuickItem *QmlEngine::createDockPreview(QQuickItem *parent, DesktopEnvironment 
     return createComponent(dockPreviewComponent, parent, {{"desktop", QVariant::fromValue(desktop)}});
 }
 
-QQuickItem *QmlEngine::createLockScreen([[maybe_unused]] Output *output,
+QQuickItem *QmlEngine::createLockScreen([[maybe_unused]] LogicalOutput *output,
                                         [[maybe_unused]] QQuickItem *parent)
 {
 #ifndef DISABLE_DDM

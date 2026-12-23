@@ -31,7 +31,7 @@ class WaylandServer;
 class SurfaceWrapper;
 class RootSurfaceContainer;
 class LayerSurfaceContainer;
-class Output;
+class LogicalOutput;
 class Workspace;
 class SurfaceContainer;
 class IMCandidatePanelManager;
@@ -154,7 +154,7 @@ private:
                                       SurfaceWrapper *wrapper);
 #ifndef DISABLE_XWAYLAND
     void updateXWaylandDesktopProperties();
-    void watchXWaylandDesktopOutput(Output *output);
+    void watchXWaylandDesktopOutput(LogicalOutput *output);
     void watchXWaylandWorkspaceNames();
 #endif
     void onWorkspaceCountChanged();

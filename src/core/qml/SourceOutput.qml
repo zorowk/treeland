@@ -9,8 +9,9 @@ import Treeland
 OutputItem {
     id: rootOutputItem
     readonly property OutputViewport screenViewport: outputViewport
-    // Treeland::Output wrapper, assigned by Output::create().
+    // Treeland::LogicalOutput wrapper, assigned by LogicalOutput::create().
     property QtObject treelandOutput
+    property QtObject outputHead
     property bool forceSoftwareCursor: false
 
     devicePixelRatio: output?.scale ?? devicePixelRatio
@@ -71,7 +72,7 @@ OutputItem {
         }
 
         // Rotation requests (protocol or menu) go through
-        // Output::rotationOutput(); this handler provides the animation.
+        // OutputHead::rotationOutput(); this handler provides the animation.
         Component.onCompleted: {
             treelandOutput.rotationOutputHandler = function(transform) {
                 outputViewport.rotationOutput(transform)

@@ -5,7 +5,7 @@
 #include "desktop/desktopenvironment.h"
 
 #include "common/treelandlogging.h"
-#include "output/output.h"
+#include "output/logicaloutput.h"
 #include "core/waylandserver.h"
 #include "surface/surfacecontainer.h"
 #include "treelanduserconfig.hpp"
@@ -1046,12 +1046,12 @@ qreal MultitaskviewSurfaceModel::contentHeight() const
     return m_contentHeight;
 }
 
-Output *MultitaskviewSurfaceModel::output() const
+LogicalOutput *MultitaskviewSurfaceModel::output() const
 {
     return m_output;
 }
 
-void MultitaskviewSurfaceModel::setOutput(Output *newOutput)
+void MultitaskviewSurfaceModel::setOutput(LogicalOutput *newOutput)
 {
     if (m_output == newOutput)
         return;

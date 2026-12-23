@@ -4,7 +4,7 @@
 #include "lockscreen.h"
 
 #include "interfaces/lockscreeninterface.h"
-#include "output/output.h"
+#include "output/logicaloutput.h"
 #include "core/waylandserver.h"
 #include "utils/cmdline.h"
 #include "common/treelandlogging.h"
@@ -116,7 +116,7 @@ void LockScreen::switchUser()
     Q_EMIT m_greeterProxy->switchUser();
 }
 
-void LockScreen::addOutput(Output *output)
+void LockScreen::addOutput(LogicalOutput *output)
 {
     qCDebug(lcTlShell) << "Adding output to lock screen:" << output;
 
@@ -157,7 +157,7 @@ bool LockScreen::isLocked() const
     return isVisible();
 }
 
-void LockScreen::removeOutput(Output *output)
+void LockScreen::removeOutput(LogicalOutput *output)
 {
     qCDebug(lcTlShell) << "Removing output from lock screen:" << output;
 
@@ -251,7 +251,7 @@ void LockScreen::destroyLoginView()
     m_loginView = nullptr;
 }
 
-Output *LockScreen::followerOutput() const
+LogicalOutput *LockScreen::followerOutput() const
 {
     auto *root = rootContainer();
     if (auto *out = root->cursorOutput()) {

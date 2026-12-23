@@ -6,7 +6,7 @@
 #include "qwayland-server-treeland-dde-shell-unstable-v2.h"
 
 #include "core/waylandserver.h"
-#include "output.h"
+#include "output/logicaloutput.h"
 #include "rootsurfacecontainer.h"
 
 #include <wsurface.h>

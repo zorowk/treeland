@@ -3,7 +3,7 @@
 #include "core/rootsurfacecontainer.h"
 #include "core/waylandserver.h"
 #include "modules/output-group/outputgroupmanagerinterfacev1.h"
-#include "output/output.h"
+#include "output/logicaloutput.h"
 #include "server-bridge.h"
 #include "treeland-output-group-manager-v1.h"
 #include "treelandconfig.hpp"
@@ -41,7 +41,7 @@ output_group_server_state readState(WaylandServer *server)
         state.output_count = OUTPUT_GROUP_TEST_MAX_OUTPUTS;
 
     for (int i = 0; i < state.output_count; ++i) {
-        Output *output = outputs.at(i);
+        LogicalOutput *output = outputs.at(i);
         state.proxy_index[i] = -1;
         if (!output || !output->output())
             continue;

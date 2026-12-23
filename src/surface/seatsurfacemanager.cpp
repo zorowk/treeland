@@ -9,7 +9,7 @@
 #include "core/waylandserver.h"
 #include "showdesktop/showdesktop.h"
 #include "seat/seatmanager.h"
-#include "output/output.h"
+#include "output/logicaloutput.h"
 #include "session/session.h"
 #include "session/sessionprotocols.h"
 
@@ -224,7 +224,7 @@ void SeatSurfaceManager::beginMoveResize(SurfaceWrapper *surface, Qt::Edges edge
     const QRectF initialNormalGeo = surface->normalGeometry();
     const QRectF initialNormalArea = surface->normalGeometryArea();
     const QRectF initialTilingGeo = surface->tilingGeometry();
-    QPointer<Output> initialOutput = surface->ownsOutput();
+    QPointer<LogicalOutput> initialOutput = surface->ownsOutput();
     const bool initialPositionAutomatic = surface->positionAutomatic();
     // Move of a tiled/maximized window: instantly de-tile to Normal BEFORE
     // recording startGeometry, so startGeometry captures normalGeometry and no
@@ -355,7 +355,7 @@ void SeatSurfaceManager::finishMoveResize(bool alignLayerPosition,
     const QRectF initialNormalGeo = m_moveResizeState.initialNormalGeometry;
     const QRectF initialNormalArea = m_moveResizeState.initialNormalGeometryArea;
     const QRectF initialTilingGeo = m_moveResizeState.initialTilingGeometry;
-    const QPointer<Output> initialOutput = m_moveResizeState.initialOutput;
+    const QPointer<LogicalOutput> initialOutput = m_moveResizeState.initialOutput;
     const bool initialPositionAutomatic = m_moveResizeState.initialPositionAutomatic;
     const bool alignPosition = alignLayerPosition && edges != Qt::Edges()
         && surface->type() == SurfaceWrapper::Type::Layer && surface->ownsOutput();
@@ -416,7 +416,7 @@ void SeatSurfaceManager::finishMoveResize(bool alignLayerPosition,
         surface->setXwaylandPositionFromSurface(true);
     }
     if (restoreTiled) {
-        Output *targetOutput = (initialOutput && m_rootContainer
+        LogicalOutput *targetOutput = (initialOutput && m_rootContainer
                                 && m_rootContainer->isActiveLayoutOutput(initialOutput))
             ? initialOutput.data()
             : surface->ownsOutput();
@@ -444,7 +444,7 @@ void SeatSurfaceManager::finishMoveResize(bool alignLayerPosition,
         if (m_rootContainer)
             m_rootContainer->ensureSurfaceNormalPositionValid(surface);
     } else {
-        Output *out = nullptr;
+        LogicalOutput *out = nullptr;
         if (m_rootContainer && m_seat && m_seat->cursor())
             out = m_rootContainer->outputAt(m_seat->cursor()->position());
         surface->applyTileMode(detectedMode, out);
@@ -523,7 +523,7 @@ void SeatSurfaceManager::startEdgeTileDelay()
             if (mr.surface && mr.edges == Qt::Edges()
                 && mr.detectedTileMode != SurfaceWrapper::TileMode::None) {
                 mr.edgeTilePreviewActive = true;
-                Output *out = nullptr;
+                LogicalOutput *out = nullptr;
                 if (m_rootContainer && m_seat && m_seat->cursor())
                     out = m_rootContainer->outputAt(m_seat->cursor()->position());
                 if (m_rootContainer)

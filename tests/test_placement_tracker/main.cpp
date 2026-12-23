@@ -8,7 +8,7 @@
 #include "core/waylandserver.h"
 #include "dconfig/dconfigmanager.h"
 #include "modules/prelaunch-splash/prelaunchsplash.h"
-#include "output/output.h"
+#include "output/logicaloutput.h"
 #include "output/outputmanager.h"
 #include "server-bridge.h"
 #include "session/session.h"
@@ -333,7 +333,7 @@ private Q_SLOTS:
                                            window->renderer());
                 }
             }
-            Output *outputObj = server->getOutput(output);
+            LogicalOutput *outputObj = server->getOutput(output);
             if (!output->isEnabled() || !outputObj || !outputObj->isSource())
                 return;
             auto *layout = server->rootSurfaceContainer()->outputLayout();
@@ -425,10 +425,10 @@ private Q_SLOTS:
         auto *ws = server->workspace();
         QVERIFY(root && om && ws);
 
-        Output *primary = root->primaryOutput();
+        LogicalOutput *primary = root->primaryOutput();
         QVERIFY(primary);
 
-        Output *secondary = addSecondaryOutput("TestMonitor", "SN-EXT-1", 1280, 720);
+        LogicalOutput *secondary = addSecondaryOutput("TestMonitor", "SN-EXT-1", 1280, 720);
         QVERIFY(secondary);
         QCOMPARE(secondary->getOutputId(), QStringLiteral("TestMonitorSN-EXT-1"));
 
@@ -501,7 +501,7 @@ private Q_SLOTS:
         QVERIFY(client.roundtrip());
 
         // Unplug secondary
-        QPointer<Output> removedGuard(secondary);
+        QPointer<LogicalOutput> removedGuard(secondary);
         destroyOutput(secondary);
         QTRY_VERIFY_WITH_TIMEOUT(!removedGuard && root->outputs().size() == 1, 10s);
         QTRY_COMPARE_WITH_TIMEOUT(wNormal->ownsOutput(), primary, 5s);
@@ -510,7 +510,7 @@ private Q_SLOTS:
         QCOMPARE(wTiled->tileMode(), SurfaceWrapper::TileMode::Left);
 
         // Replug secondary with the same output ID and resolution
-        Output *replugged = addSecondaryOutput("TestMonitor", "SN-EXT-1", 1280, 720);
+        LogicalOutput *replugged = addSecondaryOutput("TestMonitor", "SN-EXT-1", 1280, 720);
         QVERIFY(replugged);
         QCOMPARE(replugged->getOutputId(), QStringLiteral("TestMonitorSN-EXT-1"));
         QCOMPARE(replugged->geometry(), secGeo);
@@ -546,8 +546,8 @@ private Q_SLOTS:
         auto *root = server->rootSurfaceContainer();
         QVERIFY(root);
 
-        Output *primary = root->primaryOutput();
-        Output *secondary = addSecondaryOutput("TestMonitor", "SN-EXT-2", 1280, 720);
+        LogicalOutput *primary = root->primaryOutput();
+        LogicalOutput *secondary = addSecondaryOutput("TestMonitor", "SN-EXT-2", 1280, 720);
         QVERIFY(primary && secondary);
 
         const QRectF secGeo = secondary->geometry();
@@ -587,7 +587,7 @@ private Q_SLOTS:
         const QPointF movedPosOnPrimary = wMoved->geometry().topLeft();
 
         // Replug secondary with the same ID & geometry
-        Output *replugged = addSecondaryOutput("TestMonitor", "SN-EXT-2", 1280, 720);
+        LogicalOutput *replugged = addSecondaryOutput("TestMonitor", "SN-EXT-2", 1280, 720);
         QVERIFY(replugged);
 
         QTRY_COMPARE_WITH_TIMEOUT(wUntouched->ownsOutput(), replugged, 5s);
@@ -606,8 +606,8 @@ private Q_SLOTS:
         auto *root = server->rootSurfaceContainer();
         QVERIFY(root);
 
-        Output *primary = root->primaryOutput();
-        Output *secondary = addSecondaryOutput("TestMonitor", "SN-EXT-3", 1280, 720);
+        LogicalOutput *primary = root->primaryOutput();
+        LogicalOutput *secondary = addSecondaryOutput("TestMonitor", "SN-EXT-3", 1280, 720);
         QVERIFY(primary && secondary);
 
         const QRectF secGeo = secondary->geometry();
@@ -628,7 +628,7 @@ private Q_SLOTS:
         QTRY_COMPARE_WITH_TIMEOUT(wStay->ownsOutput(), primary, 5s);
 
         // Replug with a different resolution -> layout fingerprint differs -> stay on primary
-        Output *replugged = addSecondaryOutput("TestMonitor", "SN-EXT-3", 1600, 900);
+        LogicalOutput *replugged = addSecondaryOutput("TestMonitor", "SN-EXT-3", 1600, 900);
         QVERIFY(replugged);
         QCOMPARE(replugged->geometry().size(), QSizeF(1600, 900));
         QTest::qWait(100);
@@ -645,8 +645,8 @@ private Q_SLOTS:
         auto *root = server->rootSurfaceContainer();
         QVERIFY(root);
 
-        Output *primary = root->primaryOutput();
-        Output *secondary = addSecondaryOutput("TestMonitor", "SN-EXT-4", 1280, 720);
+        LogicalOutput *primary = root->primaryOutput();
+        LogicalOutput *secondary = addSecondaryOutput("TestMonitor", "SN-EXT-4", 1280, 720);
         QVERIFY(primary && secondary);
 
         const QRectF secGeo = secondary->geometry();
@@ -675,7 +675,7 @@ private Q_SLOTS:
         QCOMPARE(w->interactiveMoveResizeCount(), beforeCount);
 
         // Replug secondary -> untouched window must still restore back
-        Output *replugged = addSecondaryOutput("TestMonitor", "SN-EXT-4", 1280, 720);
+        LogicalOutput *replugged = addSecondaryOutput("TestMonitor", "SN-EXT-4", 1280, 720);
         QVERIFY(replugged);
         QTRY_COMPARE_WITH_TIMEOUT(w->ownsOutput(), replugged, 5s);
         QTRY_COMPARE_WITH_TIMEOUT(w->geometry().topLeft(), p, 5s);
@@ -691,7 +691,7 @@ private Q_SLOTS:
         auto *root = server->rootSurfaceContainer();
         QVERIFY(root);
 
-        Output *primary = root->primaryOutput();
+        LogicalOutput *primary = root->primaryOutput();
         QVERIFY(primary);
 
         const auto session = server->sessionManager()->globalSession();
@@ -764,8 +764,8 @@ private Q_SLOTS:
             server->globalConfig()->setEnablePrelaunchSplash(prevPrelaunch);
         });
 
-        Output *primary = root->primaryOutput();
-        Output *secondary = addSecondaryOutput("TestMonitor", "SN-EXT-5", 1280, 720);
+        LogicalOutput *primary = root->primaryOutput();
+        LogicalOutput *secondary = addSecondaryOutput("TestMonitor", "SN-EXT-5", 1280, 720);
         QVERIFY(primary && secondary);
         const QRectF secGeo = secondary->geometry();
 
@@ -831,7 +831,7 @@ private Q_SLOTS:
         QTRY_COMPARE_WITH_TIMEOUT(splash->ownsOutput(), primary, 5s);
 
         // Replug secondary -> prelaunched converted window must restore back
-        Output *replugged = addSecondaryOutput("TestMonitor", "SN-EXT-5", 1280, 720);
+        LogicalOutput *replugged = addSecondaryOutput("TestMonitor", "SN-EXT-5", 1280, 720);
         QVERIFY(replugged);
         QTRY_COMPARE_WITH_TIMEOUT(splash->ownsOutput(), replugged, 5s);
         QTRY_COMPARE_WITH_TIMEOUT(splash->geometry().topLeft(), p, 5s);
@@ -852,8 +852,8 @@ private Q_SLOTS:
         auto *root = server->rootSurfaceContainer();
         QVERIFY(root);
 
-        Output *primary = root->primaryOutput();
-        Output *secondary = addSecondaryOutput("TestMonitor", "SN-EXT-6", 1280, 720);
+        LogicalOutput *primary = root->primaryOutput();
+        LogicalOutput *secondary = addSecondaryOutput("TestMonitor", "SN-EXT-6", 1280, 720);
         QVERIFY(primary && secondary);
         const QRectF secGeo = secondary->geometry();
 
@@ -887,7 +887,7 @@ private Q_SLOTS:
         });
 
         // Replug secondary -> auto-placed window restores without redundant InitialPlacement jump
-        Output *replugged = addSecondaryOutput("TestMonitor", "SN-EXT-6", 1280, 720);
+        LogicalOutput *replugged = addSecondaryOutput("TestMonitor", "SN-EXT-6", 1280, 720);
         QVERIFY(replugged);
         QTRY_COMPARE_WITH_TIMEOUT(w->ownsOutput(), replugged, 5s);
         QTRY_COMPARE_WITH_TIMEOUT(w->geometry().topLeft(), savedPos, 5s);
@@ -905,8 +905,8 @@ private Q_SLOTS:
         auto *ws = server->workspace();
         QVERIFY(root && ws);
 
-        Output *primary = root->primaryOutput();
-        Output *secondary = addSecondaryOutput("TestMonitor", "SN-EXT-7", 1280, 720);
+        LogicalOutput *primary = root->primaryOutput();
+        LogicalOutput *secondary = addSecondaryOutput("TestMonitor", "SN-EXT-7", 1280, 720);
         QVERIFY(primary && secondary);
         const QRectF secGeo = secondary->geometry();
 
@@ -946,7 +946,7 @@ private Q_SLOTS:
         root->beginMoveResize(wDragging, Qt::Edges());
         QVERIFY(root->isSurfaceInMoveResize(wDragging));
 
-        Output *replugged = addSecondaryOutput("TestMonitor", "SN-EXT-7", 1280, 720);
+        LogicalOutput *replugged = addSecondaryOutput("TestMonitor", "SN-EXT-7", 1280, 720);
         QVERIFY(replugged);
 
         // Reparented window still restores back; actively dragged window stays put.
@@ -964,8 +964,8 @@ private Q_SLOTS:
         auto *outputManager = server->outputHardware();
         QVERIFY(server && root && outputManager);
 
-        Output *primary = root->primaryOutput();
-        Output *secondary = addSecondaryOutput("TestMonitor", "SN-COPY-1", 1280, 720);
+        LogicalOutput *primary = root->primaryOutput();
+        LogicalOutput *secondary = addSecondaryOutput("TestMonitor", "SN-COPY-1", 1280, 720);
         QVERIFY(primary && secondary && primary->output() && secondary->output());
         const QRectF primaryGeo = primary->geometry();
         const QRectF secGeo = secondary->geometry();
@@ -991,8 +991,8 @@ private Q_SLOTS:
         outputManager->applyMode(OutputManager::Mode::Copy);
         QTRY_COMPARE_WITH_TIMEOUT(outputManager->mode(), OutputManager::Mode::Copy, 5s);
 
-        Output *mirror = nullptr;
-        for (Output *out : std::as_const(root->outputs())) {
+        LogicalOutput *mirror = nullptr;
+        for (LogicalOutput *out : std::as_const(root->outputs())) {
             if (out && !out->isSource()) {
                 mirror = out;
                 break;
@@ -1018,7 +1018,7 @@ private Q_SLOTS:
     }
 
 private:
-    Output *addSecondaryOutput(const QByteArray &model,
+    LogicalOutput *addSecondaryOutput(const QByteArray &model,
                                const QByteArray &serial,
                                int width,
                                int height)
@@ -1058,7 +1058,7 @@ private:
         return ready() ? server->getOutput(wout) : nullptr;
     }
 
-    static void destroyOutput(Output *output)
+    static void destroyOutput(LogicalOutput *output)
     {
         if (output && output->output())
             wlr_output_destroy(output->output()->handle());

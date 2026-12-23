@@ -13,7 +13,7 @@
 class QTimer;
 
 class RootSurfaceContainer;
-class Output;
+class LogicalOutput;
 class WaylandServer;
 
 class SeatSurfaceManager : public QObject
@@ -52,7 +52,7 @@ public:
         QRectF initialNormalGeometry;       ///< Normal geometry before drag started
         QRectF initialNormalGeometryArea;   ///< Work area for initialNormalGeometry
         QRectF initialTilingGeometry;       ///< Tiling geometry before drag started
-        QPointer<Output> initialOutput;     ///< Output owning the surface at drag start
+        QPointer<LogicalOutput> initialOutput;     ///< Output owning the surface at drag start
         bool initialPositionAutomatic = false; ///< positionAutomatic() before drag started
     };
 

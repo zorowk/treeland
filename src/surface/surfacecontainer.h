@@ -192,7 +192,7 @@ private:
     std::map<SurfaceWrapper *, Property> m_properties;
 };
 
-class Output;
+class LogicalOutput;
 class RootSurfaceContainer;
 
 class SurfaceContainer : public QQuickItem
@@ -215,8 +215,8 @@ public:
     virtual void addSurface(SurfaceWrapper *surface);
     virtual void removeSurface(SurfaceWrapper *surface);
 
-    virtual void addOutput(Output *output);
-    virtual void removeOutput(Output *output);
+    virtual void addOutput(LogicalOutput *output);
+    virtual void removeOutput(LogicalOutput *output);
 
     const QList<SurfaceWrapper *> &surfaces() const
     {
@@ -256,4 +256,4 @@ protected:
     SurfaceListModel *m_model = nullptr;
 };
 
-Q_DECLARE_OPAQUE_POINTER(Output*)
+Q_DECLARE_OPAQUE_POINTER(LogicalOutput*)

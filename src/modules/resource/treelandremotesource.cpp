@@ -7,7 +7,7 @@
 #include "core/shellhandler.h"
 #include "idle/idlemanager.h"
 #include "modules/shortcut/shortcutcontroller.h"
-#include "output/output.h"
+#include "output/logicaloutput.h"
 #include "core/waylandserver.h"
 #include "surface/surfacecontainer.h"
 #include "surface/surfacewrapper.h"

@@ -115,7 +115,7 @@ class IMultitaskViewFactory;
 class LockScreen;
 class LockScreenInterface;
 class Multitaskview;
-class Output;
+class LogicalOutput;
 class OutputManager;
 class PersonalizationManagerInterfaceV1;
 class AppearanceInterfaceV1;
@@ -242,9 +242,9 @@ public:
 
     RootSurfaceContainer *rootSurfaceContainer() const;
     WServer *server() const;
-    Output *getOutput(WOutput *output) const;
-    Output *getOutputByUuid(const QString &uuid) const;
-    const QList<Output *> &outputs() const;
+    LogicalOutput *getOutput(WOutput *output) const;
+    LogicalOutput *getOutputByUuid(const QString &uuid) const;
+    const QList<LogicalOutput *> &outputs() const;
 
     float animationSpeed() const;
     void setAnimationSpeed(float newAnimationSpeed);
@@ -311,7 +311,7 @@ public:
     void showShutdownMenu(ShutdownMenuFocus focus = ShutdownMenuFocus::None);
     void showSwitchUser();
 
-    Output* getOutputAtCursor() const;
+    LogicalOutput* getOutputAtCursor() const;
 
     inline UserModel *userModel() const { return m_userModel; };
     inline SessionModel *sessionModel() const { return m_sessionModel; };

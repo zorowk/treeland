@@ -26,7 +26,7 @@
 #include "core/rootsurfacecontainer.h"
 #include "core/shellhandler.h"
 #include "core/windowconfigstore.h"
-#include "output/output.h"
+#include "output/logicaloutput.h"
 #include "core/waylandserver.h"
 #include "treelanduserconfig.hpp"
 #include "wallpaper/wallpaperlauncher.h"

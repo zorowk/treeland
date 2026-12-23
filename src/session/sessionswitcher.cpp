@@ -35,7 +35,7 @@ QQuickItem *SessionSwitcher::taskSwitcher() const
     return m_taskSwitcher;
 }
 
-QQuickItem *SessionSwitcher::ensureTaskSwitcher(Output *output)
+QQuickItem *SessionSwitcher::ensureTaskSwitcher(LogicalOutput *output)
 {
     if (!m_taskSwitcher) {
         m_taskSwitcher = m_engine->createTaskSwitcher(

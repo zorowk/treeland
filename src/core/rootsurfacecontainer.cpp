@@ -5,7 +5,7 @@
 #include "session/session.h"
 
 #include "common/treelandlogging.h"
-#include "output/output.h"
+#include "output/logicaloutput.h"
 #include "output/outputmanager.h"
 #include "core/waylandserver.h"
 #include "placement/placement.h"
@@ -128,12 +128,12 @@ void RootSurfaceContainer::destroyForSurface(SurfaceWrapper *wrapper)
     wrapper->destroy();
 }
 
-void RootSurfaceContainer::addOutput(Output *output)
+void RootSurfaceContainer::addOutput(LogicalOutput *output)
 {
     addOutput(output, true);
 }
 
-void RootSurfaceContainer::addOutput(Output *output, bool addToLayout)
+void RootSurfaceContainer::addOutput(LogicalOutput *output, bool addToLayout)
 {
     m_outputModel->addObject(output);
     if (addToLayout) {
@@ -197,7 +197,7 @@ void RootSurfaceContainer::onOutputEnabledChanged()
     }
 }
 
-void RootSurfaceContainer::removeOutput(Output *output)
+void RootSurfaceContainer::removeOutput(LogicalOutput *output)
 {
     m_outputModel->removeObject(output);
 
@@ -230,9 +230,9 @@ void RootSurfaceContainer::removeOutput(Output *output)
         return;
 
     auto *seat = WaylandServer::instance()->seat();
-    Output *target = m_primaryOutput.data();
+    LogicalOutput *target = m_primaryOutput.data();
     if (!target) {
-        for (Output *candidate : std::as_const(m_outputModel->objects())) {
+        for (LogicalOutput *candidate : std::as_const(m_outputModel->objects())) {
             if (candidate && candidate->isSource()) {
                 target = candidate;
                 break;
@@ -336,7 +336,7 @@ void RootSurfaceContainer::addBySubContainer(SurfaceContainer *sub, SurfaceWrapp
         setupSurfaceRequestHandlers(surface);
 
         if (!surface->ownsOutput()) {
-            Output *output = outputForPopup(surface);
+            LogicalOutput *output = outputForPopup(surface);
             if (!output) {
                 auto *parentSurface = surface->parentSurface();
                 output = parentSurface ? parentSurface->ownsOutput() : cursorOutput();
@@ -440,7 +440,7 @@ WCursor *RootSurfaceContainer::cursor() const
     return m_cursor;
 }
 
-Output *RootSurfaceContainer::cursorOutput() const
+LogicalOutput *RootSurfaceContainer::cursorOutput() const
 {
     Q_ASSERT(m_cursor->layout() == m_outputLayout);
     return m_cursorOutput;
@@ -448,7 +448,7 @@ Output *RootSurfaceContainer::cursorOutput() const
 
 void RootSurfaceContainer::updateCursorOutput()
 {
-    Output *output = outputAt(m_cursor->position());
+    LogicalOutput *output = outputAt(m_cursor->position());
     if (output == m_cursorOutput)
         return;
 
@@ -456,7 +456,7 @@ void RootSurfaceContainer::updateCursorOutput()
     Q_EMIT cursorOutputChanged(output);
 }
 
-Output *RootSurfaceContainer::outputAt(const QPointF &pos) const
+LogicalOutput *RootSurfaceContainer::outputAt(const QPointF &pos) const
 {
     auto o = wlr_output_layout_output_at(m_outputLayout->handle(), pos.x(), pos.y());
     if (!o)
@@ -465,7 +465,7 @@ Output *RootSurfaceContainer::outputAt(const QPointF &pos) const
     return WaylandServer::instance()->getOutput(WOutput::fromHandle(o));
 }
 
-Output *RootSurfaceContainer::outputForPopup(SurfaceWrapper *surface) const
+LogicalOutput *RootSurfaceContainer::outputForPopup(SurfaceWrapper *surface) const
 {
     auto *xdgPopup = qobject_cast<WXdgPopupSurface *>(surface->shellSurface());
     if (!xdgPopup)
@@ -492,12 +492,12 @@ Output *RootSurfaceContainer::outputForPopup(SurfaceWrapper *surface) const
     return outputAt(QPointF(lx, ly));
 }
 
-Output *RootSurfaceContainer::primaryOutput() const
+LogicalOutput *RootSurfaceContainer::primaryOutput() const
 {
     return m_primaryOutput;
 }
 
-void RootSurfaceContainer::setPrimaryOutput(Output *output)
+void RootSurfaceContainer::setPrimaryOutput(LogicalOutput *output)
 {
     if (m_primaryOutput != output) {
         m_primaryOutput = output;
@@ -510,7 +510,7 @@ void RootSurfaceContainer::setPrimaryOutput(Output *output)
     placeCursorOnPrimaryOutput();
 }
 
-const QList<Output *> &RootSurfaceContainer::outputs() const
+const QList<LogicalOutput *> &RootSurfaceContainer::outputs() const
 {
     return m_outputModel->objects();
 }
@@ -562,7 +562,7 @@ void RootSurfaceContainer::placeCursorOnPrimaryOutput()
     m_cursorPlaced = true;
 }
 
-bool RootSurfaceContainer::isActiveLayoutOutput(const Output *output) const
+bool RootSurfaceContainer::isActiveLayoutOutput(const LogicalOutput *output) const
 {
     if (!output || !output->isSource() || !m_outputLayout)
         return false;
@@ -659,8 +659,8 @@ OutputListModel *RootSurfaceContainer::outputModel() const
 }
 
 void RootSurfaceContainer::moveSurfacesToOutput(const QList<SurfaceWrapper *> &surfaces,
-                                                Output *targetOutput,
-                                                Output *sourceOutput)
+                                                LogicalOutput *targetOutput,
+                                                LogicalOutput *sourceOutput)
 {
     if (!surfaces.isEmpty() && targetOutput) {
         const QRectF targetGeometry = targetOutput->geometry();
@@ -680,7 +680,7 @@ void RootSurfaceContainer::moveSurfacesToOutput(const QList<SurfaceWrapper *> &s
             if (surface->ownsOutput() == targetOutput) {
                 newPos = surface->position();
             } else {
-                Output *source = sourceOutput ? sourceOutput : surface->ownsOutput();
+                LogicalOutput *source = sourceOutput ? sourceOutput : surface->ownsOutput();
                 if (!source)
                     continue;
                 const QRectF sourceGeometry = source->geometry();
@@ -993,7 +993,7 @@ QQuickItem *RootSurfaceContainer::ensureEdgeTilePreview()
     return m_edgeTilePreview;
 }
 
-void RootSurfaceContainer::updateEdgeTilePreview(SurfaceWrapper::TileMode mode, Output *out, WSeat *seat)
+void RootSurfaceContainer::updateEdgeTilePreview(SurfaceWrapper::TileMode mode, LogicalOutput *out, WSeat *seat)
 {
     if (mode == SurfaceWrapper::TileMode::None || !out) {
         if (m_edgeTilePreview)
@@ -1036,7 +1036,7 @@ void RootSurfaceContainer::detectEdgeTilingForSeat(WSeat *seat)
     const qreal quadRatio = cfg ? qBound<qreal>(0.0, qreal(cfg->edgeQuadrantZoneRatio()), 0.5) : 0.25;
     auto &mrState = container->moveResizeState();
     SurfaceWrapper::TileMode mode = SurfaceWrapper::TileMode::None;
-    Output *out = nullptr;
+    LogicalOutput *out = nullptr;
     bool innerBorder = false;
 
     if (mrState.surface && mrState.edges == Qt::Edges()) {
@@ -1097,7 +1097,7 @@ void RootSurfaceContainer::detectEdgeTilingForSeat(WSeat *seat)
                 case SurfaceWrapper::TileMode::None:
                     break;
                 }
-                for (Output *o : outputs()) {
+                for (LogicalOutput *o : outputs()) {
                     if (o == out || !isActiveLayoutOutput(o))
                         continue;
                     if (o->geometry().contains(samplePt)) {

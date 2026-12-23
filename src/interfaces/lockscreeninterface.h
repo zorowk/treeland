@@ -7,7 +7,7 @@
 
 #include <QObject>
 
-class Output;
+class LogicalOutput;
 class QQuickItem;
 
 class ILockScreen : public virtual BasePluginInterface
@@ -15,7 +15,7 @@ class ILockScreen : public virtual BasePluginInterface
 public:
     virtual ~ILockScreen() = default;
 
-    virtual QQuickItem *createLockScreen(Output *output, QQuickItem *parent) = 0;
+    virtual QQuickItem *createLockScreen(LogicalOutput *output, QQuickItem *parent) = 0;
     virtual QQuickItem *createLockView(QQuickItem *parent) = 0;
 };
 

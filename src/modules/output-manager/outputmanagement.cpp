@@ -9,7 +9,7 @@
 #include "outputconfig.hpp"
 #include "rootsurfacecontainer.h"
 #include "core/waylandserver.h"
-#include "output.h"
+#include "output/logicaloutput.h"
 
 #include <WOutput>
 
@@ -35,7 +35,7 @@ public:
 
     SessionOutputManager *const owner;
     QString uuid;
-    QPointer<Output> controlOutput;
+    QPointer<LogicalOutput> controlOutput;
 
     // Pending protocol values accumulated since the last commit; nullopt means
     // "not set". Color temperature valid range [1000, 20000], brightness
@@ -56,7 +56,7 @@ protected:
 
 private:
     void resolveOutput();
-    void attachOutput(Output *output);
+    void attachOutput(LogicalOutput *output);
     void detachOutput();
     void becomeInert();
 
@@ -126,7 +126,7 @@ void PictureControlV2Private::becomeInert()
     detachOutput();
 }
 
-void PictureControlV2Private::attachOutput(Output *output)
+void PictureControlV2Private::attachOutput(LogicalOutput *output)
 {
     if (inert || controlOutput == output)
         return;
@@ -245,17 +245,17 @@ void PictureControlV2Private::commit(Resource *resource)
     uint32_t treelandColorTemp = pendingColorTemperature ? *pendingColorTemperature : 0;
 
     QPointer<PictureControlV2> guard(q);
-    owner->applyColor(controlOutput, treelandBrightness, treelandColorTemp, [guard, this](Output::CommitColorResult result) {
+    owner->applyColor(controlOutput, treelandBrightness, treelandColorTemp, [guard, this](LogicalOutput::CommitColorResult result) {
         if (!guard || inert)
             return;
         switch (result) {
-        case Output::CommitColorResult::Success:
+        case LogicalOutput::CommitColorResult::Success:
             send_result(commit_result_success);
             break;
-        case Output::CommitColorResult::Unsupported:
+        case LogicalOutput::CommitColorResult::Unsupported:
             send_result(commit_result_unsupported);
             break;
-        case Output::CommitColorResult::Failed:
+        case LogicalOutput::CommitColorResult::Failed:
             send_result(commit_result_failed);
             break;
         }

@@ -4,6 +4,7 @@
 
 #include "surface/surfacecontainer.h"
 #include "backlight.h"
+#include "output/outputhead.h"
 
 #include <wglobal.h>
 #include <woutput.h>
@@ -13,8 +14,11 @@
 #include <QJSValue>
 #include <QMargins>
 #include <QObject>
+#include <QPointF>
+#include <QQuickItem>
 #include <QQmlComponent>
 #include <QSet>
+#include <QPointer>
 #include <QString>
 
 #include <optional>
@@ -40,15 +44,15 @@ class SurfaceWrapper;
 class OutputConfig;
 class RootSurfaceContainer;
 
-class Output : public SurfaceListModel
+class LogicalOutput : public SurfaceListModel
 {
     Q_OBJECT
     QML_ANONYMOUS
     Q_PROPERTY(QMargins exclusiveZone READ exclusiveZone NOTIFY exclusiveZoneChanged FINAL)
     Q_PROPERTY(QRectF validRect READ validRect NOTIFY exclusiveZoneChanged FINAL)
-    Q_PROPERTY(WOutputItem* outputItem MEMBER m_item CONSTANT)
+    Q_PROPERTY(WOutputItem* outputItem READ outputItem CONSTANT)
     Q_PROPERTY(SurfaceListModel* minimizedSurfaces READ minimizedSurfaces NOTIFY minimizedSurfacesChanged FINAL)
-    Q_PROPERTY(WOutputViewport* screenViewport MEMBER m_outputViewport CONSTANT)
+    Q_PROPERTY(WOutputViewport* screenViewport READ screenViewport CONSTANT)
     Q_PROPERTY(OutputConfig* config READ config NOTIFY configChanged FINAL)
     Q_PROPERTY(bool source READ isSource CONSTANT FINAL)
 
@@ -80,21 +84,19 @@ public:
                      // unknown reason; settings remain unchanged
     };
 
-    static Output *create(WOutput *output, QQmlEngine *engine, QObject *parent = nullptr);
-    static Output *createCopy(WOutput *output,
-                              Output *proxy,
-                              QQmlEngine *engine,
-                              QObject *parent = nullptr);
+    static LogicalOutput *create(WOutput *output, QQmlEngine *engine, QObject *parent = nullptr);
+    static LogicalOutput *createMirror(WOutput *output,
+                                       OutputHead *sourceHead,
+                                       QQmlEngine *engine,
+                                       QObject *parent = nullptr);
     static QString getOutputId(wlr_output *output);
     QString getOutputId();
 
-    explicit Output(WOutput *output, QObject *parent = nullptr);
-    // Bind the QML item created for this output. Called once, right after the
-    // item exists and before anything else touches the output.
-    void setOutputItem(WOutputItem *item);
-    ~Output() override;
+    explicit LogicalOutput(WOutput *output, QObject *parent = nullptr);
+    ~LogicalOutput() override;
 
     bool isSource() const;
+    OutputHead *head() const;
 
     void addSurface(SurfaceWrapper *surface) override;
     void removeSurface(SurfaceWrapper *surface) override;
@@ -151,7 +153,7 @@ public:
 
     OutputConfig* config() const;
     QString uuid() const;
-    Output *proxyOutput() const;
+    LogicalOutput *proxyOutput() const;
 
     void adjustToOutputBounds(QPointF &pos,
                               const QRectF &normalGeo,
@@ -235,33 +237,22 @@ private:
     void moveSurfaceWithTitlebarClamp(SurfaceWrapper *surface,
                                       const QPointF &pos,
                                       const QSizeF &windowSize = QSizeF());
-    qreal preferredScaleFactor() const;
-    // Rotate the QML viewport to match an output transform. The buffer is
-    // rotated at scanout, so the viewport carries the opposing rotation.
-    void setViewportRotation(WOutput::Transform transform);
 
     std::optional<QPointF> calculateBasePosition(SurfaceWrapper *surface, const QPointF &dPos) const;
     void unconstrainPopupSurface(SurfaceWrapper *surface);
     void handleLayerShellPopup(SurfaceWrapper *surface, const QRectF &normalGeo);
     void handleRegularPopup(SurfaceWrapper *surface, const QRectF &normalGeo, WOutputItem *targetOutput);
     void clearPopupCache(SurfaceWrapper *surface);
+    void handleHeadGeometryApplied(const QSize &previousItemSize);
 
-    QJSValue m_rotationOutputHandler;
     Type m_type;
-    WOutputItem *m_item = nullptr;
-    Output *m_proxy = nullptr;
+    LogicalOutput *m_proxy = nullptr;
     QPointer<QQuickItem> m_debugMenuBar;
-    WOutputViewport *m_outputViewport = nullptr;
+    QPointer<OutputHead> m_head;
 
     QMargins m_exclusiveZone;
 
-    QList<WOutputLayer *> m_hardwareLayersOfSourceOutput;
-
     QMap<SurfaceWrapper*, QPair<QPointF, QRectF>> m_positionCache;
-    // Mode and transform of the last applyGeometry() call, i.e. the content
-    // mapping that is currently applied or queued.
-    QSize m_lastAppliedModePixels;
-    WOutput::Transform m_lastAppliedTransform = WOutput::Transform::Normal;
     // The same mapping as it was when the last arrangeAllSurfaces() laid the
     // surfaces out, plus the item geometry that arrange saw. Together they let an
     // arrange tell from its own inputs whether the work area the restore rects are
@@ -276,7 +267,6 @@ private:
     QSet<SurfaceWrapper *> m_initialPlacementDone;
 
     std::unique_ptr<Backlight> m_backlight = nullptr;
-    OutputConfig *m_config;
     bool m_invalidated = false;
     // Values last applied to the hardware, as opposed to config() which holds
     // the persisted value that still has to be restored on start and hotplug.

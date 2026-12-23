@@ -22,7 +22,7 @@ WAYLIB_SERVER_END_NAMESPACE
 WAYLIB_SERVER_USE_NAMESPACE
 
 class SurfaceWrapper;
-class Output;
+class LogicalOutput;
 class Workspace;
 class DesktopEnvironment;
 class WorkspaceModel;
@@ -40,9 +40,9 @@ public:
     QQuickItem *createDecoration(SurfaceWrapper *surface, QQuickItem *parent);
     QObject *createWindowMenu(QObject *parent);
     QQuickItem *createBorder(SurfaceWrapper *surface, QQuickItem *parent);
-    QQuickItem *createTaskBar(Output *output, QQuickItem *parent);
+    QQuickItem *createTaskBar(LogicalOutput *output, QQuickItem *parent);
     QQuickItem *createXdgShadow(QQuickItem *parent);
-    QQuickItem *createTaskSwitcher(Output *output, QQuickItem *parent, DesktopEnvironment *desktop);
+    QQuickItem *createTaskSwitcher(LogicalOutput *output, QQuickItem *parent, DesktopEnvironment *desktop);
     QQuickItem *createGeometryAnimation(SurfaceWrapper *surface,
                                         const QRectF &startGeo,
                                         const QRectF &endGeo,
@@ -59,11 +59,11 @@ public:
     QQuickItem *createLaunchpadAnimation(SurfaceWrapper *surface,
                                          uint direction,
                                          QQuickItem *parent);
-    QQuickItem *createLaunchpadCover(SurfaceWrapper *surface, Output *output, QQuickItem *parent);
+    QQuickItem *createLaunchpadCover(SurfaceWrapper *surface, LogicalOutput *output, QQuickItem *parent);
     QQuickItem *createLayerShellAnimation(SurfaceWrapper *surface,
                                           QQuickItem *parent,
                                           uint direction);
-    QQuickItem *createLockScreen(Output *output, QQuickItem *parent);
+    QQuickItem *createLockScreen(LogicalOutput *output, QQuickItem *parent);
     QQuickItem *createMinimizeAnimation(SurfaceWrapper *surface,
                                         QQuickItem *parent,
                                         const QRectF &iconGeometry,

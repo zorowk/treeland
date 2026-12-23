@@ -9,8 +9,9 @@ OutputItem {
     id: outputItem
 
     required property SourceOutput targetOutputItem
-    // Treeland::Output wrapper, assigned by Output::createCopy().
+    // Treeland::LogicalOutput wrapper, assigned by LogicalOutput::createMirror().
     property QtObject treelandOutput
+    property QtObject outputHead
     property OutputViewport screenViewport: viewport
 
     property OutputViewport sourceScreenViewport: targetOutputItem.screenViewport

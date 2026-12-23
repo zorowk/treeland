@@ -6,7 +6,7 @@
 #include "core/rootsurfacecontainer.h"
 #include "core/waylandserver.h"
 #include "workspace/workspace.h"
-#include "output/output.h"
+#include "output/logicaloutput.h"
 #include "surface/surfacewrapper.h"
 #include "treelanduserconfig.hpp"
 

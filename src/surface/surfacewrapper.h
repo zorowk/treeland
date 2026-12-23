@@ -32,7 +32,7 @@ class WSocket;
 WAYLIB_SERVER_END_NAMESPACE
 
 class QmlEngine;
-class Output;
+class LogicalOutput;
 class Session;
 class DesktopEnvironment;
 Q_MOC_INCLUDE("desktop/desktopenvironment.h")
@@ -75,7 +75,7 @@ class SurfaceWrapper : public QQuickItem
     Q_PROPERTY(QRectF maximizedGeometry READ maximizedGeometry NOTIFY maximizedGeometryChanged FINAL)
     Q_PROPERTY(QRectF fullscreenGeometry READ fullscreenGeometry NOTIFY fullscreenGeometryChanged FINAL)
     Q_PROPERTY(QRectF tilingGeometry READ tilingGeometry NOTIFY tilingGeometryChanged FINAL)
-    Q_PROPERTY(Output* ownsOutput READ ownsOutput NOTIFY ownsOutputChanged FINAL)
+    Q_PROPERTY(LogicalOutput* ownsOutput READ ownsOutput NOTIFY ownsOutputChanged FINAL)
     Q_PROPERTY(bool positionAutomatic READ positionAutomatic NOTIFY positionAutomaticChanged FINAL)
     Q_PROPERTY(State previousSurfaceState READ previousSurfaceState NOTIFY previousSurfaceStateChanged FINAL)
     Q_PROPERTY(State surfaceState READ surfaceState NOTIFY surfaceStateChanged BINDABLE bindableSurfaceState FINAL)
@@ -221,8 +221,8 @@ public:
     Type type() const;
     SurfaceWrapper *parentSurface() const;
 
-    Output *ownsOutput() const;
-    void setOwnsOutput(Output *newOwnsOutput);
+    LogicalOutput *ownsOutput() const;
+    void setOwnsOutput(LogicalOutput *newOwnsOutput);
     // `recordDiagnostics` is set by RootSurfaceContainer::updateSurfaceOutputs()
     // only: a layer container re-homes its surface straight through this call and
     // the prelaunch splash path applies its outputs through it too, and neither
@@ -338,13 +338,13 @@ public:
 
     bool supportsTileMode(TileMode mode) const;
     TileMode tileMode() const;
-    void applyTileMode(TileMode mode, Output *output);
+    void applyTileMode(TileMode mode, LogicalOutput *output);
     // Instantly restore `this` to Normal
     void cancelTileMode();
 
     quint64 interactiveMoveResizeCount() const;
     void incrementInteractiveMoveResizeCount();
-    void restorePlacement(Output *targetOutput,
+    void restorePlacement(LogicalOutput *targetOutput,
                           State targetState,
                           TileMode targetTileMode,
                           const QRectF &targetGeometry,
@@ -750,7 +750,7 @@ private:
     QRectF m_fullscreenGeometry;
     QRectF m_tilingGeometry;
     Type m_type;
-    QPointer<Output> m_ownsOutput;
+    QPointer<LogicalOutput> m_ownsOutput;
     QPointF m_positionInOwnsOutput;
     // State already propagated to m_shellSurface. It lags m_surfaceState while a
     // geometry animation is in flight: the shell surface is only notified at the

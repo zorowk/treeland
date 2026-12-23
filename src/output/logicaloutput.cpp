@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
 
 #include <wscopedvalue.h>
-#include "output.h"
+#include "output/logicaloutput.h"
+#include <QQmlEngine>
 #include "desktop/desktopenvironment.h"
 #include "session/sessionoutputmanager.h"
 
@@ -27,13 +28,11 @@
 #include <woutputhelper.h>
 #include <woutputitem.h>
 #include <woutputlayout.h>
-#include <woutputrenderwindow.h>
-#include <wquicktextureproxy.h>
+#include <woutputviewport.h>
 #include <wsurfaceitem.h>
 #include <wxdgpopupsurface.h>
 #include <wxdgpopupsurfaceitem.h>
 
-#include <QQmlEngine>
 
 #include <algorithm>
 #include <cmath>
@@ -41,58 +40,23 @@
 
 #define POPUP_EDGE_MARGIN 10
 
-QString Output::getOutputId(wlr_output *output)
+QString LogicalOutput::getOutputId(wlr_output *output)
 {
-    const QString model = QString::fromUtf8(output->model);
-    const QString serial = QString::fromUtf8(output->serial);
-    if (!model.isEmpty() && !serial.isEmpty()) {
-        return model + serial;
-    }
-
-    return QString::fromUtf8(output->name);
+    return OutputHead::getOutputId(output);
 }
 
-QString Output::getOutputId()
+QString LogicalOutput::getOutputId()
 {
     auto *native = output();
     return native ? getOutputId(native->handle()) : QString();
 }
 
-Output *Output::create(WOutput *output, QQmlEngine *engine, QObject *parent)
+LogicalOutput *LogicalOutput::create(WOutput *output, QQmlEngine *engine, QObject *parent)
 {
-    auto *config = WaylandServer::instance()->globalConfig();
-    auto *o = new Output(output, parent);
+    auto *o = new LogicalOutput(output, parent);
     o->m_type = Type::Source;
-
-    QQmlComponent delegate(engine, "Treeland", "SourceOutput");
-    QObject *obj = delegate.beginCreate(engine->rootContext());
-    if (Q_UNLIKELY(!obj)) {
-        qCFatal(lcTlOutput) << "Can't create SourceOutput:" << delegate.errorString();
-    }
-    delegate.setInitialProperties(obj, {
-        { "forceSoftwareCursor", config->forceSoftwareCursor() },
-        { "treelandOutput", QVariant::fromValue<QObject *>(o) },
-    });
-    delegate.completeCreate();
-    WOutputItem *outputItem = qobject_cast<WOutputItem *>(obj);
-    Q_ASSERT(outputItem);
-    QQmlEngine::setObjectOwnership(outputItem, QQmlEngine::CppOwnership);
-
-    auto contentItem = WaylandServer::instance()->window()->contentItem();
-    outputItem->setParentItem(contentItem);
-    outputItem->setOutput(output);
-    o->setOutputItem(outputItem);
-
-    connect(WaylandServer::instance()->globalConfig(),
-            &TreelandConfig::forceSoftwareCursorChanged,
-            obj,
-            [obj, config]() {
-                auto forceSoftwareCursor = config->forceSoftwareCursor();
-                qCInfo(lcTlOutput) << "forceSoftwareCursor changed to" << forceSoftwareCursor;
-                obj->setProperty("forceSoftwareCursor", forceSoftwareCursor);
-            });
-
-    obj->setParent(o);
+    o->m_head = new OutputHead(output, OutputHead::Type::Source, o);
+    o->m_head->createSourceItem(engine, o);
 
     // Triggering layout updates using a queue helps reduce window jitter.
     // When the screen scaling factor changes, the scale of WOutput is updated first,
@@ -103,92 +67,65 @@ Output *Output::create(WOutput *output, QQmlEngine *engine, QObject *parent)
     // By updating within a queue, it ensures that the surfaceSizeRatio used when
     // resizing maximized Xwayland windows is accurate, avoiding multiple rapid
     // size changes to Xwayland windows in a short period.
-    o->connect(outputItem,
+    o->connect(o->outputItem(),
                &WOutputItem::geometryChanged,
                o,
-               &Output::arrangeAllSurfaces,
+               &LogicalOutput::arrangeAllSurfaces,
                Qt::QueuedConnection);
 
+    connect(o->head(),
+            &OutputHead::geometryApplied,
+            o,
+            &LogicalOutput::handleHeadGeometryApplied);
+    connect(o->head(),
+            &OutputHead::rotationOutputHandlerChanged,
+            o,
+            &LogicalOutput::rotationOutputHandlerChanged);
 
     // reset output color to config value
     o->applyOutputColorConfig();
 
     if (CmdLine::ref().enableDebugView()) {
-        o->m_debugMenuBar = WaylandServer::instance()->qmlEngine()->createMenuBar(outputItem, contentItem);
+        o->m_debugMenuBar = WaylandServer::instance()->qmlEngine()->createMenuBar(
+            o->outputItem(), WaylandServer::instance()->window()->contentItem());
         o->m_debugMenuBar->setZ(RootSurfaceContainer::MenuBarZOrder);
 #ifndef QT_DEBUG
         o->m_debugMenuBar->setVisible(false);
 #endif
-        connect(o->m_debugMenuBar, &QQuickItem::visibleChanged, o, &Output::arrangeAllSurfaces);
-        connect(o->m_debugMenuBar, &QQuickItem::heightChanged, o, &Output::arrangeAllSurfaces);
+        connect(o->m_debugMenuBar, &QQuickItem::visibleChanged, o, &LogicalOutput::arrangeAllSurfaces);
+        connect(o->m_debugMenuBar, &QQuickItem::heightChanged, o, &LogicalOutput::arrangeAllSurfaces);
         o->arrangeAllSurfaces();
     }
 
     return o;
 }
 
-Output *Output::createCopy(WOutput *output, Output *proxy, QQmlEngine *engine, QObject *parent)
+LogicalOutput *LogicalOutput::createMirror(WOutput *output,
+                                           OutputHead *sourceHead,
+                                           QQmlEngine *engine,
+                                           QObject *parent)
 {
-    auto *o = new Output(output, parent);
+    auto *o = new LogicalOutput(output, parent);
     o->m_type = Type::Mirror;
-    o->m_proxy = proxy;
-
-    QQmlComponent delegate(engine, "Treeland", "MirrorOutput");
-    QObject *obj = delegate.createWithInitialProperties(
-        {
-            { "targetOutputItem", QVariant::fromValue(proxy->outputItem()) },
-            { "treelandOutput", QVariant::fromValue<QObject *>(o) },
-        },
-        engine->rootContext());
-    if (Q_UNLIKELY(!obj)) {
-        qCFatal(lcTlOutput) << "Can't create MirrorOutput:" << delegate.errorString();
-    }
-    WOutputItem *outputItem = qobject_cast<WOutputItem *>(obj);
-    Q_ASSERT(outputItem);
-    QQmlEngine::setObjectOwnership(outputItem, QQmlEngine::CppOwnership);
-
-    auto contentItem = WaylandServer::instance()->window()->contentItem();
-    outputItem->setParentItem(contentItem);
-    outputItem->setOutput(output);
-    o->setOutputItem(outputItem);
-    obj->setParent(o);
-
-    o->updateOutputHardwareLayers();
-    connect(proxy->screenViewport(),
-            &WOutputViewport::hardwareLayersChanged,
-            o,
-            &Output::updateOutputHardwareLayers);
-
+    o->m_head = new OutputHead(output, OutputHead::Type::Mirror, o);
+    o->m_proxy = sourceHead ? qobject_cast<LogicalOutput *>(sourceHead->parent()) : nullptr;
+    o->m_head->createMirrorItem(sourceHead, engine, o);
     return o;
 }
 
-Output::Output(WOutput *output, QObject *parent)
+LogicalOutput::LogicalOutput(WOutput *output, QObject *parent)
     : SurfaceListModel(parent)
     , m_backlight(Backlight::createForOutput(output))
 {
-    QString outputName = Output::getOutputId(output->handle());
-    m_config = DConfigManager::instance()->outputConfig(outputName);
-    connect(WaylandServer::instance(), &WaylandServer::desktopChanged, this, &Output::configChanged);
+    connect(WaylandServer::instance(), &WaylandServer::desktopChanged, this, &LogicalOutput::configChanged);
     connect(WaylandServer::instance(), &WaylandServer::desktopChanged,
-            this, &Output::minimizedSurfacesChanged);
+            this, &LogicalOutput::minimizedSurfacesChanged);
     connect(WaylandServer::instance(), &WaylandServer::desktopChanged,
-            this, &Output::arrangeAllSurfaces);
+            this, &LogicalOutput::arrangeAllSurfaces);
 
-    // Safety net for a wrapper that outlives its WOutput, e.g. one kept alive by
-    // deleteLater() while the backend tears the native output down. The primary
-    // point is ~Output(), so this covers only the window before that.
-    connect(output, &WOutput::beforeDestroy, this, &Output::invalidate, Qt::DirectConnection);
 }
 
-void Output::setOutputItem(WOutputItem *item)
-{
-    Q_ASSERT(item);
-    Q_ASSERT(!m_item);
-    m_item = item;
-    m_outputViewport = item->property("screenViewport").value<WOutputViewport *>();
-}
-
-Output::~Output()
+LogicalOutput::~LogicalOutput()
 {
     // Nothing may outlive this wrapper while still holding it as its ownsOutput().
     // Doing it here makes the invariant part of the type: every deletion path gets
@@ -200,18 +137,21 @@ Output::~Output()
         m_debugMenuBar = nullptr;
     }
 
-    if (m_item) {
-        delete m_item;
-        m_item = nullptr;
-    }
+    delete m_head;
+    m_head = nullptr;
 }
 
-bool Output::isSource() const
+bool LogicalOutput::isSource() const
 {
     return m_type == Type::Source;
 }
 
-void Output::updatePositionFromLayout()
+OutputHead *LogicalOutput::head() const
+{
+    return m_head;
+}
+
+void LogicalOutput::updatePositionFromLayout()
 {
     auto *native = output();
     if (!native)
@@ -227,25 +167,20 @@ void Output::updatePositionFromLayout()
         return;
     }
 
-    m_item->setPosition(*pos);
+    m_head->setItemPosition(*pos);
 }
 
-QQuickItem *Output::debugMenuBar() const
+QQuickItem *LogicalOutput::debugMenuBar() const
 {
     return m_debugMenuBar;
 }
 
-std::pair<WOutputViewport *, QQuickItem *> Output::getOutputItemProperty()
+std::pair<WOutputViewport *, QQuickItem *> LogicalOutput::getOutputItemProperty()
 {
-    WOutputViewport *viewportCopy =
-        outputItem()->findChild<WOutputViewport *>({}, Qt::FindDirectChildrenOnly);
-    Q_ASSERT(viewportCopy);
-    auto textureProxy = outputItem()->findChild<WQuickTextureProxy *>();
-    Q_ASSERT(textureProxy);
-    return std::make_pair(viewportCopy, textureProxy);
+    return { screenViewport(), outputItem() };
 }
 
-void Output::moveSurfaceWithTitlebarClamp(SurfaceWrapper *surface,
+void LogicalOutput::moveSurfaceWithTitlebarClamp(SurfaceWrapper *surface,
                                           const QPointF &pos,
                                           const QSizeF &windowSize)
 {
@@ -292,7 +227,7 @@ void Output::moveSurfaceWithTitlebarClamp(SurfaceWrapper *surface,
     surface->moveNormalGeometryInOutput(candidateGeo.topLeft());
 }
 
-void Output::placeUnderCursor(SurfaceWrapper *surface)
+void LogicalOutput::placeUnderCursor(SurfaceWrapper *surface)
 {
     QSizeF cursorSize;
     WCursor *wCursor = WaylandServer::instance()->seat()->cursor();
@@ -307,7 +242,7 @@ void Output::placeUnderCursor(SurfaceWrapper *surface)
     moveSurfaceWithTitlebarClamp(surface, pos, placementSize);
 }
 
-void Output::placeClientRequstPos(SurfaceWrapper *surface, QPointF clientRequstPos)
+void LogicalOutput::placeClientRequstPos(SurfaceWrapper *surface, QPointF clientRequstPos)
 {
     const auto validGeo = validGeometryForSurface(surface);
 
@@ -337,14 +272,14 @@ void Output::placeClientRequstPos(SurfaceWrapper *surface, QPointF clientRequstP
     moveSurfaceWithTitlebarClamp(surface, constrainedTopLeft, windowSize);
 }
 
-void Output::placeCentered(SurfaceWrapper *surface, const QSizeF &windowSize)
+void LogicalOutput::placeCentered(SurfaceWrapper *surface, const QSizeF &windowSize)
 {
     const auto validGeo = validGeometryForSurface(surface);
     const QPointF pos = Placement::centered(validGeo, windowSize);
     moveSurfaceWithTitlebarClamp(surface, pos, windowSize);
 }
 
-void Output::placeSmartCascaded(SurfaceWrapper *surface, const QSizeF &windowSize)
+void LogicalOutput::placeSmartCascaded(SurfaceWrapper *surface, const QSizeF &windowSize)
 {
     auto *workspace = surface->desktop() ? surface->desktop()->workspace()
                                          : WaylandServer::instance()->workspace();
@@ -390,7 +325,7 @@ void Output::placeSmartCascaded(SurfaceWrapper *surface, const QSizeF &windowSiz
     moveSurfaceWithTitlebarClamp(surface, newPos, windowSize);
 }
 
-double Output::calcPreferredScale(double widthPx, double heightPx, double widthMm, double heightMm)
+double LogicalOutput::calcPreferredScale(double widthPx, double heightPx, double widthMm, double heightMm)
 {
     if (widthPx <= 0 || heightPx <= 0 || widthMm <= 0 || heightMm <= 0) {
         return 1.0;
@@ -418,250 +353,68 @@ double Output::calcPreferredScale(double widthPx, double heightPx, double widthM
     return std::round(scaleFactor * 4) / 4.0;
 }
 
-qreal Output::preferredScaleFactor(const QSize &pixelSize) const
+qreal LogicalOutput::preferredScaleFactor(const QSize &pixelSize) const
 {
-    auto *native = output();
-    if (!native)
-        return 1.0;
-
-    auto o = native->handle();
-    return calcPreferredScale(pixelSize.width(), pixelSize.height(), o->phys_width, o->phys_height);
+    return m_head ? m_head->preferredScaleFactor(pixelSize) : 1.0;
 }
 
-void Output::applyGeometry(const QSize &modePixels, WOutput::Transform transform, qreal scale)
+void LogicalOutput::applyGeometry(const QSize &modePixels, WOutput::Transform transform, qreal scale)
 {
-    if (!modePixels.isValid() || modePixels.isEmpty() || !std::isfinite(scale) || scale <= 0.0)
-        return;
-
-    QSize logical = modePixels;
-    if (int(transform) % 2 != 0)
-        logical.transpose();
-
-    const QSizeF itemSize(logical.width() / scale, logical.height() / scale);
-    const QSizeF previousItemSize = m_item ? m_item->size() : QSizeF();
-    if (m_item) {
-        m_item->setWidth(itemSize.width());
-        m_item->setHeight(itemSize.height());
-    }
-    if (m_outputViewport) {
-        m_outputViewport->setWidth(modePixels.width() / scale);
-        m_outputViewport->setHeight(modePixels.height() / scale);
-    }
-
-    // Record what is applied now. Whether that also moved the work area the
-    // restore rects are expressed in is decided by the next arrange, which
-    // compares this mapping with the one it last arranged for (see
-    // Placement::shouldMigrateRestoreRects()): a mode or transform change rescales
-    // the rects with the area, a scale-only change keeps the logical layout (window
-    // sizes stay, as in kwin), and an output moved in the layout keeps both.
-    const bool mappingChanged = modePixels != m_lastAppliedModePixels
-        || transform != m_lastAppliedTransform;
-    m_lastAppliedModePixels = modePixels;
-    m_lastAppliedTransform = transform;
-
-    // The item resize is the only thing that queues that arrange, so when the
-    // mapping changed without resizing the item (e.g. a 180 degree flip, or another
-    // mode with the same logical size) there is nothing to migrate and nothing will
-    // ever pick the change up: record it as arranged right away. A repeated call
-    // with an unchanged mapping must not do this -- it would cancel the migration of
-    // a change whose arrange has not run yet.
-    if (mappingChanged && (!m_item || m_item->size() == previousItemSize)) {
-        m_arrangedModePixels = modePixels;
-        m_arrangedTransform = transform;
-    }
+    if (m_head)
+        m_head->applyGeometry(modePixels, transform, scale);
 }
 
-bool Output::setTransform(WOutput::Transform transform)
+bool LogicalOutput::setTransform(WOutput::Transform transform)
 {
-    auto *handle = output() ? output()->handle() : nullptr;
-    if (!handle || handle->width <= 0 || handle->height <= 0)
-        return false;
-
-    auto extra = extraState();
-    if (!extra)
-        extra = WOutputHelper::ExtraState();
-    wlr_output_state_set_transform(extra.get(),
-                                   static_cast<wl_output_transform>(transform));
-    if (!setExtraState(extra))
-        return false;
-
-    // The rotation animation owns the viewport rotation, so only the geometry
-    // is resynced here.
-    applyPendingGeometry(false);
-    return true;
+    return m_head && m_head->setTransform(transform);
 }
 
-void Output::setViewportRotation(WOutput::Transform transform)
+QJSValue LogicalOutput::rotationOutputHandler() const
 {
-    if (!m_outputViewport)
-        return;
-
-    // Same mapping as the rotation animation in SourceOutput.qml.
-    int angle = 0;
-    switch (transform) {
-    case WOutput::Transform::R90:
-        angle = 90;
-        break;
-    case WOutput::Transform::R180:
-        angle = 180;
-        break;
-    case WOutput::Transform::R270:
-        angle = -90;
-        break;
-    default:
-        break;
-    }
-    m_outputViewport->setRotation(angle);
+    return m_head ? m_head->rotationOutputHandler() : QJSValue();
 }
 
-QJSValue Output::rotationOutputHandler() const
+void LogicalOutput::setRotationOutputHandler(const QJSValue &handler)
 {
-    return m_rotationOutputHandler;
+    if (m_head)
+        m_head->setRotationOutputHandler(handler);
 }
 
-void Output::setRotationOutputHandler(const QJSValue &handler)
+void LogicalOutput::rotationOutput(WOutput::Transform transform)
 {
-    if (m_rotationOutputHandler.equals(handler))
-        return;
-    m_rotationOutputHandler = handler;
-    Q_EMIT rotationOutputHandlerChanged();
+    if (m_head)
+        m_head->rotationOutput(transform);
 }
 
-void Output::rotationOutput(WOutput::Transform transform)
+void LogicalOutput::applyPendingGeometry(bool rotateViewport)
 {
-    if (m_rotationOutputHandler.isCallable()) {
-        QJSValueList args;
-        args << QJSValue(static_cast<int>(transform));
-        m_rotationOutputHandler.call(args);
-        return;
-    }
-
-    setViewportRotation(transform);
-    setTransform(transform);
+    if (m_head)
+        m_head->applyPendingGeometry(rotateViewport);
 }
 
-void Output::applyPendingGeometry(bool rotateViewport)
+bool LogicalOutput::setExtraState(WOutputHelper::ExtraState state)
 {
-    auto *native = output();
-    if (!native)
-        return;
-
-    auto *handle = native->handle();
-    QSize mode = handle->current_mode
-        ? QSize(handle->current_mode->width, handle->current_mode->height)
-        : QSize(handle->width, handle->height);
-    auto transform = native->orientation();
-    qreal scale = native->scale();
-
-    // A staged mode/transform/scale is not committed yet, but the QML item and
-    // viewport must already match it, otherwise the frame that commits the new
-    // state draws at the old size.
-    if (auto extra = extraState()) {
-        if (extra->committed & WLR_OUTPUT_STATE_MODE) {
-            if (extra->mode_type == WLR_OUTPUT_STATE_MODE_FIXED && extra->mode) {
-                mode = QSize(extra->mode->width, extra->mode->height);
-            } else if (extra->mode_type == WLR_OUTPUT_STATE_MODE_CUSTOM) {
-                mode = QSize(extra->custom_mode.width, extra->custom_mode.height);
-            }
-        }
-        if (extra->committed & WLR_OUTPUT_STATE_TRANSFORM)
-            transform = static_cast<WOutput::Transform>(extra->transform);
-        if (extra->committed & WLR_OUTPUT_STATE_SCALE)
-            scale = extra->scale;
-    }
-
-    applyGeometry(mode, transform, scale);
-    if (rotateViewport)
-        setViewportRotation(transform);
+    return m_head && m_head->setExtraState(std::move(state));
 }
 
-bool Output::setExtraState(WOutputHelper::ExtraState state)
+WOutputHelper::ExtraState LogicalOutput::extraState() const
 {
-    auto *window = m_outputViewport ? m_outputViewport->outputRenderWindow() : nullptr;
-    auto *helper = window ? window->getOutputHelper(m_outputViewport) : nullptr;
-    if (!helper || !helper->setExtraState(state))
-        return false;
-    if (auto *woutput = output())
-        woutput->scheduleFrame();
-    return true;
+    return m_head ? m_head->extraState() : WOutputHelper::ExtraState();
 }
 
-WOutputHelper::ExtraState Output::extraState() const
+void LogicalOutput::enable()
 {
-    auto *window = m_outputViewport ? m_outputViewport->outputRenderWindow() : nullptr;
-    auto *helper = window ? window->getOutputHelper(m_outputViewport) : nullptr;
-    if (!helper)
-        return {};
-    return helper->extraState();
+    if (m_head)
+        m_head->enable();
 }
 
-void Output::enable()
+void LogicalOutput::updateOutputHardwareLayers()
 {
-    // Nothing left to enable once the native output is gone.
-    auto *native = output();
-    if (!native)
-        return;
-
-    // Enable on default
-    auto wlrOutput = native->handle();
-    WOutputStateGuard newState;
-    // Don't care for WOutput::isEnabled, must do WOutput::commit here,
-    // In order to ensure trigger wlr_output frame signal, WOutputRenderWindow
-    // needs this signal to render next frame. Because the frame signal
-    // may be emitted before WOutputRenderWindow::attach, if no commit here,
-    // WOutputRenderWindow will ignore this output on render.
-    const bool cachedEnabled = native->property("_Enabled").toBool();
-    const bool outputEnabled = wlrOutput->enabled;
-    if (!cachedEnabled || !outputEnabled) {
-        if (!wlrOutput->current_mode) {
-            auto mode = wlr_output_preferred_mode(wlrOutput);
-            if (mode) {
-                wlr_output_state_set_mode(newState.get(), mode);
-
-                // TODO: read user config
-                wlr_output_state_set_scale(newState.get(), preferredScaleFactor({ mode->width, mode->height }));
-            }
-        } else {
-            // TODO: read user config
-            wlr_output_state_set_scale(newState.get(), preferredScaleFactor(native->size()));
-        }
-        wlr_output_state_set_enabled(newState.get(), true);
-        const bool commitOk = wlr_output_commit_state(wlrOutput, newState.get());
-        if (!commitOk) {
-            qCCritical(lcTlCore, "commit failed on output %s", wlrOutput->name);
-            return;
-        }
-        applyPendingGeometry();
-        native->setProperty("_Enabled", true);
-        qCInfo(lcTlOutput) << "Enabled output" << wlrOutput->name
-                           << "cached:" << cachedEnabled
-                           << "was enabled:" << outputEnabled;
-    }
+    if (m_head)
+        m_head->updateOutputHardwareLayers();
 }
 
-void Output::updateOutputHardwareLayers()
-{
-    if (m_invalidated || !m_proxy || !m_proxy->screenViewport() || !m_outputViewport)
-        return;
-
-    WOutputViewport *viewportPrimary = m_proxy->screenViewport();
-    std::pair<WOutputViewport *, QQuickItem *> copyOutput = getOutputItemProperty();
-    const auto layers = viewportPrimary->hardwareLayers();
-    for (auto layer : layers) {
-        if (m_hardwareLayersOfSourceOutput.removeOne(layer))
-            continue;
-        WaylandServer::instance()->window()->attach(layer,
-                                             copyOutput.first,
-                                             viewportPrimary,
-                                             copyOutput.second);
-    }
-    for (auto oldLayer : std::as_const(m_hardwareLayersOfSourceOutput)) {
-        WaylandServer::instance()->window()->detach(oldLayer, copyOutput.first);
-    }
-    m_hardwareLayersOfSourceOutput = layers;
-}
-
-void Output::addSurface(SurfaceWrapper *surface)
+void LogicalOutput::addSurface(SurfaceWrapper *surface)
 {
     Q_ASSERT(!hasSurface(surface));
     SurfaceListModel::addSurface(surface);
@@ -672,16 +425,16 @@ void Output::addSurface(SurfaceWrapper *surface)
         auto layer = qobject_cast<WLayerSurface *>(surface->shellSurface());
         QObject::connect(layer, &WLayerSurface::layerPropertiesChanged,
                            this,
-                           &Output::arrangeLayerSurfaces);
+                           &LogicalOutput::arrangeLayerSurfaces);
 
         arrangeLayerSurfaces();
     } else {
-        connect(surface, &SurfaceWrapper::widthChanged, this, &Output::handleSurfaceSizeChanged);
-        connect(surface, &SurfaceWrapper::heightChanged, this, &Output::handleSurfaceSizeChanged);
+        connect(surface, &SurfaceWrapper::widthChanged, this, &LogicalOutput::handleSurfaceSizeChanged);
+        connect(surface, &SurfaceWrapper::heightChanged, this, &LogicalOutput::handleSurfaceSizeChanged);
         connect(surface,
                 &SurfaceWrapper::hasInitializeContainerChanged,
                 this,
-                &Output::handleSurfaceContainerReady);
+                &LogicalOutput::handleSurfaceContainerReady);
         layoutSurface(surface, ArrangeReason::InitialPlacement);
 
         if (surface->type() == SurfaceWrapper::Type::XdgPopup) {
@@ -711,7 +464,7 @@ void Output::addSurface(SurfaceWrapper *surface)
     }
 }
 
-void Output::removeSurface(SurfaceWrapper *surface)
+void LogicalOutput::removeSurface(SurfaceWrapper *surface)
 {
     clearPopupCache(surface);
     m_initialPlacementDone.remove(surface);
@@ -734,16 +487,12 @@ void Output::removeSurface(SurfaceWrapper *surface)
     }
 }
 
-WOutput *Output::output() const
+WOutput *LogicalOutput::output() const
 {
-    // The only validity test: a wrapper that was invalidated and a wrapper whose
-    // WOutput is already gone both report null, so callers just null-check this.
-    if (m_invalidated || !m_item)
-        return nullptr;
-    return m_item->output();
+    return m_head ? m_head->output() : nullptr;
 }
 
-void Output::invalidate()
+void LogicalOutput::invalidate()
 {
     if (m_invalidated)
         return;
@@ -760,33 +509,21 @@ void Output::invalidate()
     for (auto *surface : owned)
         surface->setOwnsOutput(nullptr);
 
-    // Mirror outputs reuse the source output's hardware layers. Detach them
-    // before invalidating the viewport (while its OutputHelper is still
-    // attached) so the output schedules a frame and clears stale plane state.
-    if (m_type == Type::Mirror && m_outputViewport && !m_hardwareLayersOfSourceOutput.isEmpty()) {
-        if (auto *window = m_outputViewport->outputRenderWindow()) {
-            for (auto *layer : std::as_const(m_hardwareLayersOfSourceOutput)) {
-                window->detach(layer, m_outputViewport);
-            }
-        }
-        m_hardwareLayersOfSourceOutput.clear();
-    }
-
-    if (m_outputViewport)
-        m_outputViewport->invalidate();
+    if (m_head)
+        m_head->invalidate();
 }
 
-WOutputItem *Output::outputItem() const
+WOutputItem *LogicalOutput::outputItem() const
 {
-    return m_item;
+    return m_head ? m_head->outputItem() : nullptr;
 }
 
-Output *Output::proxyOutput() const
+LogicalOutput *LogicalOutput::proxyOutput() const
 {
     return m_proxy;
 }
 
-void Output::arrangeLayerSurfaces()
+void LogicalOutput::arrangeLayerSurfaces()
 {
     const auto previous = m_exclusiveZone;
     auto *server = WaylandServer::instance();
@@ -807,7 +544,7 @@ void Output::arrangeLayerSurfaces()
         Q_EMIT exclusiveZoneChanged();
 }
 
-void Output::layoutSurface(SurfaceWrapper *surface, ArrangeReason reason)
+void LogicalOutput::layoutSurface(SurfaceWrapper *surface, ArrangeReason reason)
 {
     // A window is placed once: when its container becomes ready or when it
     // receives its first non-empty geometry (windows are created 0x0).
@@ -832,19 +569,19 @@ void Output::layoutSurface(SurfaceWrapper *surface, ArrangeReason reason)
     arrangeNonLayerSurface(surface, reason, outputGeometryChangedSinceLastArrange());
 }
 
-void Output::handleSurfaceSizeChanged()
+void LogicalOutput::handleSurfaceSizeChanged()
 {
     if (auto surface = qobject_cast<SurfaceWrapper *>(sender()))
         layoutSurface(surface, ArrangeReason::SurfaceGeometryChanged);
 }
 
-void Output::handleSurfaceContainerReady()
+void LogicalOutput::handleSurfaceContainerReady()
 {
     if (auto surface = qobject_cast<SurfaceWrapper *>(sender()))
         layoutSurface(surface, ArrangeReason::InitialPlacement);
 }
 
-void Output::arrangeNonLayerSurface(SurfaceWrapper *surface,
+void LogicalOutput::arrangeNonLayerSurface(SurfaceWrapper *surface,
                                     ArrangeReason reason,
                                     bool outputGeometryChanged)
 {
@@ -1160,7 +897,7 @@ std::optional<QPointF> popupDPos(SurfaceWrapper *surface)
 }
 } // namespace
 
-std::optional<QPointF> Output::calculateBasePosition(SurfaceWrapper *surface, const QPointF &dPos) const
+std::optional<QPointF> LogicalOutput::calculateBasePosition(SurfaceWrapper *surface, const QPointF &dPos) const
 {
     auto parent = surface->parentSurface();
     if (!parent || !parent->surfaceItem()) {
@@ -1188,7 +925,7 @@ std::optional<QPointF> Output::calculateBasePosition(SurfaceWrapper *surface, co
                    parent->y() + parentContentPos.y() + ownContentOffset.y());
 }
 
-void Output::unconstrainPopupSurface(SurfaceWrapper *surface)
+void LogicalOutput::unconstrainPopupSurface(SurfaceWrapper *surface)
 {
     auto *xdgPopup = qobject_cast<WXdgPopupSurface *>(surface->shellSurface());
     if (!xdgPopup || !xdgPopup->isInitialized())
@@ -1205,7 +942,7 @@ void Output::unconstrainPopupSurface(SurfaceWrapper *surface)
     }
 
     auto *rootContainer = WaylandServer::instance()->rootSurfaceContainer();
-    Output *targetOutput = rootContainer ? rootContainer->outputForPopup(surface) : nullptr;
+    LogicalOutput *targetOutput = rootContainer ? rootContainer->outputForPopup(surface) : nullptr;
     if (!targetOutput)
         targetOutput = this;
     if (targetOutput->geometry().isEmpty())
@@ -1222,7 +959,7 @@ void Output::unconstrainPopupSurface(SurfaceWrapper *surface)
         surface->setOwnsOutput(targetOutput);
 }
 
-void Output::adjustToOutputBounds(QPointF &pos, const QRectF &normalGeo, const QRectF &outputRect) const
+void LogicalOutput::adjustToOutputBounds(QPointF &pos, const QRectF &normalGeo, const QRectF &outputRect) const
 {
     if (pos.x() + normalGeo.width() > outputRect.right() - POPUP_EDGE_MARGIN) {
         pos.setX(outputRect.right() - normalGeo.width() - POPUP_EDGE_MARGIN);
@@ -1239,7 +976,7 @@ void Output::adjustToOutputBounds(QPointF &pos, const QRectF &normalGeo, const Q
     }
 }
 
-void Output::handleLayerShellPopup(SurfaceWrapper *surface, const QRectF &normalGeo)
+void LogicalOutput::handleLayerShellPopup(SurfaceWrapper *surface, const QRectF &normalGeo)
 {
     if (!surface->parentSurface() || !surface->parentSurface()->ownsOutput()) {
         qCWarning(lcTlOutput) << " Invalid LayerShell parent surface!";
@@ -1263,7 +1000,7 @@ void Output::handleLayerShellPopup(SurfaceWrapper *surface, const QRectF &normal
     surface->moveNormalGeometryInOutput(pos);
 }
 
-void Output::handleRegularPopup(SurfaceWrapper *surface, const QRectF &normalGeo, WOutputItem *targetOutput)
+void LogicalOutput::handleRegularPopup(SurfaceWrapper *surface, const QRectF &normalGeo, WOutputItem *targetOutput)
 {
     if (normalGeo.isEmpty()) {
         return;
@@ -1296,7 +1033,7 @@ void Output::handleRegularPopup(SurfaceWrapper *surface, const QRectF &normalGeo
     surface->moveNormalGeometryInOutput(pos);
 }
 
-void Output::clearPopupCache(SurfaceWrapper *surface)
+void LogicalOutput::clearPopupCache(SurfaceWrapper *surface)
 {
     if (!surface || m_positionCache.isEmpty()) {
         return;
@@ -1307,7 +1044,7 @@ void Output::clearPopupCache(SurfaceWrapper *surface)
     }
 }
 
-void Output::arrangePopupSurface(SurfaceWrapper *surface)
+void LogicalOutput::arrangePopupSurface(SurfaceWrapper *surface)
 {
     SurfaceWrapper *parentSurfaceWrapper = surface->parentSurface();
     if (!parentSurfaceWrapper) {
@@ -1345,7 +1082,7 @@ void Output::arrangePopupSurface(SurfaceWrapper *surface)
     handleRegularPopup(surface, normalGeo, targetOutput);
 }
 
-void Output::arrangeNonLayerSurfaces(ArrangeReason reason, bool outputGeometryChanged)
+void LogicalOutput::arrangeNonLayerSurfaces(ArrangeReason reason, bool outputGeometryChanged)
 {
     for (SurfaceWrapper *surface : std::as_const(surfaces())) {
         if (surface->type() == SurfaceWrapper::Type::Layer || surface->isInputPopupLike()
@@ -1355,9 +1092,21 @@ void Output::arrangeNonLayerSurfaces(ArrangeReason reason, bool outputGeometryCh
     }
 }
 
-bool Output::outputGeometryChangedSinceLastArrange() const
+void LogicalOutput::handleHeadGeometryApplied(const QSize &previousItemSize)
 {
-    if (!m_item)
+    if (!m_head)
+        return;
+    const bool mappingChanged = m_head->lastAppliedModePixels() != m_arrangedModePixels
+        || m_head->lastAppliedTransform() != m_arrangedTransform;
+    if (mappingChanged && (!outputItem() || outputItem()->size() == previousItemSize)) {
+        m_arrangedModePixels = m_head->lastAppliedModePixels();
+        m_arrangedTransform = m_head->lastAppliedTransform();
+    }
+}
+
+bool LogicalOutput::outputGeometryChangedSinceLastArrange() const
+{
+    if (!outputItem() || !m_head)
         return false;
 
     // A mode or transform change is what moves the content into a different work
@@ -1368,11 +1117,11 @@ bool Output::outputGeometryChangedSinceLastArrange() const
     return Placement::shouldMigrateRestoreRects(
         m_arrangedItemGeometry,
         geometry(),
-        m_arrangedModePixels != m_lastAppliedModePixels
-            || m_arrangedTransform != m_lastAppliedTransform);
+        m_arrangedModePixels != m_head->lastAppliedModePixels()
+            || m_arrangedTransform != m_head->lastAppliedTransform());
 }
 
-void Output::arrangeAllSurfaces()
+void LogicalOutput::arrangeAllSurfaces()
 {
     // Decided from the applied mapping and the item geometry instead of a flag
     // consumed here: a change that ends up not resizing the item (e.g. a 180 degree
@@ -1387,43 +1136,47 @@ void Output::arrangeAllSurfaces()
     // Snapshot what this arrange laid the surfaces out against; the next call
     // compares against it.
     m_arrangedItemGeometry = geometry();
-    m_arrangedModePixels = m_lastAppliedModePixels;
-    m_arrangedTransform = m_lastAppliedTransform;
+    if (m_head) {
+        m_arrangedModePixels = m_head->lastAppliedModePixels();
+        m_arrangedTransform = m_head->lastAppliedTransform();
+    }
 }
 
-SurfaceListModel *Output::minimizedSurfaces() const
+SurfaceListModel *LogicalOutput::minimizedSurfaces() const
 {
     auto *desktop = WaylandServer::instance()->desktop();
-    return desktop ? desktop->outputs()->outputState(const_cast<Output *>(this))->minimizedSurfaces()
+    return desktop ? desktop->outputs()->outputState(const_cast<LogicalOutput *>(this))->minimizedSurfaces()
                    : nullptr;
 }
 
-QMargins Output::exclusiveZone() const
+QMargins LogicalOutput::exclusiveZone() const
 {
     return m_exclusiveZone;
 }
 
-QRectF Output::rect() const
+QRectF LogicalOutput::rect() const
 {
-    return QRectF(QPointF(0, 0), m_item->size());
+    auto *item = outputItem();
+    return item ? QRectF(QPointF(0, 0), item->size()) : QRectF();
 }
 
-QRectF Output::geometry() const
+QRectF LogicalOutput::geometry() const
 {
-    return QRectF(m_item->position(), m_item->size());
+    auto *item = outputItem();
+    return item ? QRectF(item->position(), item->size()) : QRectF();
 }
 
-QRectF Output::validRect() const
+QRectF LogicalOutput::validRect() const
 {
     return rect().marginsRemoved(m_exclusiveZone);
 }
 
-WOutputViewport *Output::screenViewport() const
+WOutputViewport *LogicalOutput::screenViewport() const
 {
-    return m_outputViewport;
+    return m_head ? m_head->screenViewport() : nullptr;
 }
 
-QMargins Output::compositorExclusiveZone() const
+QMargins LogicalOutput::compositorExclusiveZone() const
 {
     // The compositor's optional debug bar is shared infrastructure, not a
     // client's LayerSurface. Reserve it independently of user panels.
@@ -1431,19 +1184,19 @@ QMargins Output::compositorExclusiveZone() const
     return QMargins(0, top, 0, 0);
 }
 
-QRectF Output::validGeometryForSurface(SurfaceWrapper *surface) const
+QRectF LogicalOutput::validGeometryForSurface(SurfaceWrapper *surface) const
 {
     if (auto *desktop = surface->desktop())
-        return desktop->outputs()->outputState(const_cast<Output *>(this))->validGeometry();
+        return desktop->outputs()->outputState(const_cast<LogicalOutput *>(this))->validGeometry();
     return validGeometry();
 }
 
-QRectF Output::validGeometry() const
+QRectF LogicalOutput::validGeometry() const
 {
     return geometry().marginsRemoved(m_exclusiveZone);
 }
 
-QRectF Output::tileGeometry(SurfaceWrapper::TileMode mode, SurfaceWrapper *surface) const
+QRectF LogicalOutput::tileGeometry(SurfaceWrapper::TileMode mode, SurfaceWrapper *surface) const
 {
     if (mode == SurfaceWrapper::TileMode::None)
         return QRectF();
@@ -1475,17 +1228,17 @@ QRectF Output::tileGeometry(SurfaceWrapper::TileMode mode, SurfaceWrapper *surfa
 // do not use config()->setBrightness or config()->setColorTemperature to set color temperature or brightness
 // as doing so will have no effect.
 // use Output::setOutputColor instead
-OutputConfig *Output::config() const
+OutputConfig *LogicalOutput::config() const
 {
-    return m_config;
+    return m_head ? m_head->config() : nullptr;
 }
 
-QString Output::uuid() const
+QString LogicalOutput::uuid() const
 {
-    return m_config ? m_config->uuid() : QString();
+    return m_head ? m_head->uuid() : QString();
 }
 
-void Output::applyOutputColorConfig()
+void LogicalOutput::applyOutputColorConfig()
 {
     auto *outputConfig = config();
     auto applyConfig = [this, outputConfig] {
@@ -1575,7 +1328,7 @@ static inline void generateGammaLUT(uint32_t colorTemperature,
 // TODO: better Chromatic Adaptation algorithms can be implemented when the wlr_color_transform
 // api is available. For now RGB scaling is used due to limitation of gamma LUT table.
 // see: http://www.brucelindbloom.com/index.html?ChromAdaptEval.html
-void Output::setOutputColor(qreal brightness,
+void LogicalOutput::setOutputColor(qreal brightness,
                             uint32_t colorTemperature,
                             std::function<void(CommitColorResult)> resultCallback)
 {
@@ -1607,7 +1360,7 @@ void Output::setOutputColor(qreal brightness,
         // protocol promise "settings remain unchanged" holds.
         if (resultCallback)
             resultCallback(CommitColorResult::Unsupported);
-        qCWarning(lcTlOutput) << " Output " << outputName
+        qCWarning(lcTlOutput) << " LogicalOutput " << outputName
                              << " does not support gamma LUT! Brightness and color temperature adjustments through gamma will have no effect.";
         return;
     }
@@ -1651,7 +1404,7 @@ void Output::setOutputColor(qreal brightness,
         if (resultCallback)
             resultCallback(backlightApplied ? CommitColorResult::Success
                                             : CommitColorResult::Failed);
-        qCWarning(lcTlOutput) << " Output " << outputName
+        qCWarning(lcTlOutput) << " LogicalOutput " << outputName
                              << " does not support gamma LUT! Brightness and color temperature adjustments through gamma will have no effect.";
         return;
     }

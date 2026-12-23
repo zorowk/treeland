@@ -51,7 +51,7 @@
 #include "modules/shortcut/shortcutrunner.h"
 #include "modules/wallpaper-color/wallpapercolorinterfacev1.h"
 #include "modules/output-group/outputgroupmanagerinterfacev1.h"
-#include "output/output.h"
+#include "output/logicaloutput.h"
 #include "output/outputmanager.h"
 #include "seatuserconfig.hpp"
 #include "session/session.h"
@@ -892,17 +892,17 @@ void WaylandServer::handleCompositorAction(uint32_t action)
     ShellActionExecutor::execute(*shellAction);
 }
 
-Output *WaylandServer::getOutput(WOutput *output) const
+LogicalOutput *WaylandServer::getOutput(WOutput *output) const
 {
     return m_outputManager->outputFor(output);
 }
 
-Output *WaylandServer::getOutputByUuid(const QString &uuid) const
+LogicalOutput *WaylandServer::getOutputByUuid(const QString &uuid) const
 {
     return m_outputManager->findOutputByUuid(uuid);
 }
 
-const QList<Output *> &WaylandServer::outputs() const
+const QList<LogicalOutput *> &WaylandServer::outputs() const
 {
     return m_outputManager->outputs();
 }
@@ -1069,7 +1069,7 @@ ShortcutController *WaylandServer::shortcutController() const
     return current ? current->inputChannel()->shortcuts() : nullptr;
 }
 
-Output *WaylandServer::getOutputAtCursor() const
+LogicalOutput *WaylandServer::getOutputAtCursor() const
 {
     return m_outputManager->outputAtCursor();
 }
