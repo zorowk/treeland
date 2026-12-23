@@ -13,6 +13,7 @@
 #include "utils/graphicsplatform.h"
 #include "modules/output-group/outputgroupmanagerinterfacev1.h"
 #include "output/logicaloutput.h"
+#include "output/outputhead.h"
 #include "outputconfig.hpp"
 #include "placement/placement.h"
 #include "placementtracker.h"
@@ -1481,13 +1482,65 @@ int OutputManager::indexOf(WAYLIB_SERVER_NAMESPACE::WOutput *output) const
     return -1;
 }
 
-LogicalOutput *OutputManager::outputFor(WAYLIB_SERVER_NAMESPACE::WOutput *output) const
+OutputHead *OutputManager::outputHeadFor(WAYLIB_SERVER_NAMESPACE::WOutput *output) const
 {
+    if (!output)
+        return nullptr;
     for (auto *candidate : std::as_const(m_outputs)) {
-        if (candidate->output() == output) {
-            return candidate;
+        if (!candidate)
+            continue;
+        for (auto *head : candidate->heads()) {
+            if (head && head->output() == output)
+                return head;
         }
     }
+    return nullptr;
+}
+
+OutputHead *OutputManager::outputHeadByUuid(const QString &uuid) const
+{
+    if (uuid.isEmpty())
+        return nullptr;
+    for (auto *candidate : std::as_const(m_outputs)) {
+        if (!candidate)
+            continue;
+        for (auto *head : candidate->heads()) {
+            if (head && head->output() && head->uuid() == uuid)
+                return head;
+        }
+    }
+    return nullptr;
+}
+
+OutputHead *OutputManager::outputHeadById(const QString &id) const
+{
+    if (id.isEmpty())
+        return nullptr;
+    for (auto *candidate : std::as_const(m_outputs)) {
+        if (!candidate)
+            continue;
+        for (auto *head : candidate->heads()) {
+            if (head && head->output() && head->getOutputId() == id)
+                return head;
+        }
+    }
+    return nullptr;
+}
+
+QList<OutputHead *> OutputManager::outputHeads() const
+{
+    QList<OutputHead *> heads;
+    for (auto *candidate : std::as_const(m_outputs)) {
+        if (candidate)
+            heads.append(candidate->heads());
+    }
+    return heads;
+}
+
+LogicalOutput *OutputManager::outputFor(WAYLIB_SERVER_NAMESPACE::WOutput *output) const
+{
+    if (auto *head = outputHeadFor(output))
+        return qobject_cast<LogicalOutput *>(head->logicalOutput());
     return nullptr;
 }
 
@@ -1676,15 +1729,11 @@ void OutputManager::writeOutputGroupMembership(const QString &uuid,
 
 LogicalOutput *OutputManager::findOutputByUuid(const QString &uuid) const
 {
-    if (uuid.isEmpty()) {
+    if (uuid.isEmpty())
         return nullptr;
-    }
 
-    for (auto *output : std::as_const(m_outputs)) {
-        if (output && output->output() && output->uuid() == uuid) {
-            return output;
-        }
-    }
+    if (auto *head = outputHeadByUuid(uuid))
+        return qobject_cast<LogicalOutput *>(head->logicalOutput());
     return nullptr;
 }
 

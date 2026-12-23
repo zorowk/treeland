@@ -23,6 +23,7 @@
 #include <optional>
 
 class LogicalOutput;
+class OutputHead;
 class OutputConfig;
 class OutputGroupManagerInterfaceV1;
 class PlacementTracker;
@@ -142,6 +143,10 @@ private:
 
     LogicalOutput *createNormalOutput(WAYLIB_SERVER_NAMESPACE::WOutput *output);
     LogicalOutput *createCopyOutput(WAYLIB_SERVER_NAMESPACE::WOutput *output, LogicalOutput *proxy);
+    OutputHead *outputHeadFor(WAYLIB_SERVER_NAMESPACE::WOutput *output) const;
+    OutputHead *outputHeadByUuid(const QString &uuid) const;
+    OutputHead *outputHeadById(const QString &id) const;
+    QList<OutputHead *> outputHeads() const;
     void registerOutput(LogicalOutput *output, bool addToLayout);
     LogicalOutput *createAndRegisterNormalOutput(WAYLIB_SERVER_NAMESPACE::WOutput *output,
                                           bool disabledForSingleOutput,
