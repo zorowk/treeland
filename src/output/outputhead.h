@@ -45,13 +45,7 @@ class OutputHead : public QObject
     Q_PROPERTY(QObject* logicalOutput READ logicalOutput CONSTANT FINAL)
 
 public:
-    enum class Type
-    {
-        Source,
-        Mirror
-    };
-
-    explicit OutputHead(WOutput *output, Type type, QObject *parent = nullptr);
+    explicit OutputHead(WOutput *output, LogicalOutput *logicalOutput);
     ~OutputHead() override;
 
     void createSourceItem(QQmlEngine *engine, QObject *treelandOutputObject);
@@ -70,6 +64,7 @@ public:
     QString uuid() const;
     bool isSource() const;
     bool isMirror() const;
+    // The head this mirror presents; null for a source head.
     OutputHead *sourceHead() const;
     QObject *logicalOutput() const;
     LogicalOutput *sourceOutput() const;
@@ -107,8 +102,8 @@ Q_SIGNALS:
 private:
     std::pair<WOutputViewport *, QQuickItem *> outputItemProperties() const;
 
-    Type m_type;
     QPointer<OutputHead> m_sourceHead;
+    QPointer<LogicalOutput> m_logicalOutput;
     QPointer<WOutput> m_woutput;
     WOutputItem *m_item = nullptr;
     WOutputViewport *m_outputViewport = nullptr;

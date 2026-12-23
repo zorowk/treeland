@@ -55,8 +55,9 @@ QString LogicalOutput::getOutputId()
 LogicalOutput *LogicalOutput::create(WOutput *output, QQmlEngine *engine, QObject *parent)
 {
     auto *o = new LogicalOutput(output, parent);
-    o->m_head = new OutputHead(output, OutputHead::Type::Source, o);
-    o->m_head->createSourceItem(engine, o);
+    auto *head = new OutputHead(output, o);
+    o->addHead(head, /*asSource=*/true);
+    head->createSourceItem(engine, o);
 
     // Triggering layout updates using a queue helps reduce window jitter.
     // When the screen scaling factor changes, the scale of WOutput is updated first,
@@ -106,8 +107,9 @@ LogicalOutput *LogicalOutput::createMirror(WOutput *output,
                                            QObject *parent)
 {
     auto *o = new LogicalOutput(output, parent);
-    o->m_head = new OutputHead(output, OutputHead::Type::Mirror, o);
-    o->m_head->createMirrorItem(sourceHead, engine, o);
+    auto *head = new OutputHead(output, o);
+    head->createMirrorItem(sourceHead, engine, o);
+    o->addHead(head);
     return o;
 }
 
@@ -135,13 +137,76 @@ LogicalOutput::~LogicalOutput()
         m_debugMenuBar = nullptr;
     }
 
-    delete m_head;
-    m_head = nullptr;
+    for (auto *head : std::as_const(m_heads)) {
+        delete head;
+    }
+    m_heads.clear();
+    m_sourceHead = nullptr;
+}
+
+void LogicalOutput::addHead(OutputHead *head, bool asSource)
+{
+    Q_ASSERT(head);
+    if (!m_heads.contains(head))
+        m_heads.append(head);
+    if (asSource)
+        m_sourceHead = head;
+}
+
+OutputHead *LogicalOutput::addMirrorHead(OutputHead *sourceHead, WOutput *output, QQmlEngine *engine)
+{
+    if (!sourceHead || sourceHead->logicalOutput() != this)
+        return nullptr;
+    auto *head = new OutputHead(output, this);
+    head->createMirrorItem(sourceHead, engine, this);
+    addHead(head);
+    return head;
+}
+
+void LogicalOutput::removeHead(OutputHead *head)
+{
+    if (!head || !m_heads.removeOne(head))
+        return;
+    if (m_sourceHead == head)
+        m_sourceHead = nullptr;
+    delete head;
+}
+
+QList<OutputHead *> LogicalOutput::heads() const
+{
+    QList<OutputHead *> result;
+    result.reserve(m_heads.size());
+    for (auto *head : m_heads) {
+        if (head)
+            result.append(head);
+    }
+    return result;
+}
+
+QList<OutputHead *> LogicalOutput::mirrorHeads() const
+{
+    QList<OutputHead *> result;
+    for (auto *head : m_heads) {
+        if (head && head->isMirror())
+            result.append(head);
+    }
+    return result;
+}
+
+OutputHead *LogicalOutput::sourceHead() const
+{
+    return m_sourceHead;
 }
 
 OutputHead *LogicalOutput::head() const
 {
-    return m_head;
+    if (m_sourceHead)
+        return m_sourceHead;
+    for (auto *head : m_heads) {
+        if (head)
+            return head;
+    }
+    return nullptr;
 }
 
 void LogicalOutput::updatePositionFromLayout()
@@ -160,7 +225,7 @@ void LogicalOutput::updatePositionFromLayout()
         return;
     }
 
-    m_head->setItemPosition(*pos);
+    head()->setItemPosition(*pos);
 }
 
 QQuickItem *LogicalOutput::debugMenuBar() const
@@ -348,63 +413,63 @@ double LogicalOutput::calcPreferredScale(double widthPx, double heightPx, double
 
 qreal LogicalOutput::preferredScaleFactor(const QSize &pixelSize) const
 {
-    return m_head ? m_head->preferredScaleFactor(pixelSize) : 1.0;
+    return head() ? head()->preferredScaleFactor(pixelSize) : 1.0;
 }
 
 void LogicalOutput::applyGeometry(const QSize &modePixels, WOutput::Transform transform, qreal scale)
 {
-    if (m_head)
-        m_head->applyGeometry(modePixels, transform, scale);
+    if (head())
+        head()->applyGeometry(modePixels, transform, scale);
 }
 
 bool LogicalOutput::setTransform(WOutput::Transform transform)
 {
-    return m_head && m_head->setTransform(transform);
+    return head() && head()->setTransform(transform);
 }
 
 QJSValue LogicalOutput::rotationOutputHandler() const
 {
-    return m_head ? m_head->rotationOutputHandler() : QJSValue();
+    return head() ? head()->rotationOutputHandler() : QJSValue();
 }
 
 void LogicalOutput::setRotationOutputHandler(const QJSValue &handler)
 {
-    if (m_head)
-        m_head->setRotationOutputHandler(handler);
+    if (head())
+        head()->setRotationOutputHandler(handler);
 }
 
 void LogicalOutput::rotationOutput(WOutput::Transform transform)
 {
-    if (m_head)
-        m_head->rotationOutput(transform);
+    if (head())
+        head()->rotationOutput(transform);
 }
 
 void LogicalOutput::applyPendingGeometry(bool rotateViewport)
 {
-    if (m_head)
-        m_head->applyPendingGeometry(rotateViewport);
+    if (head())
+        head()->applyPendingGeometry(rotateViewport);
 }
 
 bool LogicalOutput::setExtraState(WOutputHelper::ExtraState state)
 {
-    return m_head && m_head->setExtraState(std::move(state));
+    return head() && head()->setExtraState(std::move(state));
 }
 
 WOutputHelper::ExtraState LogicalOutput::extraState() const
 {
-    return m_head ? m_head->extraState() : WOutputHelper::ExtraState();
+    return head() ? head()->extraState() : WOutputHelper::ExtraState();
 }
 
 void LogicalOutput::enable()
 {
-    if (m_head)
-        m_head->enable();
+    if (head())
+        head()->enable();
 }
 
 void LogicalOutput::updateOutputHardwareLayers()
 {
-    if (m_head)
-        m_head->updateOutputHardwareLayers();
+    if (head())
+        head()->updateOutputHardwareLayers();
 }
 
 void LogicalOutput::addSurface(SurfaceWrapper *surface)
@@ -482,7 +547,7 @@ void LogicalOutput::removeSurface(SurfaceWrapper *surface)
 
 WOutput *LogicalOutput::output() const
 {
-    return m_head ? m_head->output() : nullptr;
+    return head() ? head()->output() : nullptr;
 }
 
 void LogicalOutput::invalidate()
@@ -502,13 +567,13 @@ void LogicalOutput::invalidate()
     for (auto *surface : owned)
         surface->setOwnsOutput(nullptr);
 
-    if (m_head)
-        m_head->invalidate();
+    if (head())
+        head()->invalidate();
 }
 
 WOutputItem *LogicalOutput::outputItem() const
 {
-    return m_head ? m_head->outputItem() : nullptr;
+    return head() ? head()->outputItem() : nullptr;
 }
 
 void LogicalOutput::arrangeLayerSurfaces()
@@ -1082,19 +1147,19 @@ void LogicalOutput::arrangeNonLayerSurfaces(ArrangeReason reason, bool outputGeo
 
 void LogicalOutput::handleHeadGeometryApplied(const QSize &previousItemSize)
 {
-    if (!m_head)
+    if (!head())
         return;
-    const bool mappingChanged = m_head->lastAppliedModePixels() != m_arrangedModePixels
-        || m_head->lastAppliedTransform() != m_arrangedTransform;
+    const bool mappingChanged = head()->lastAppliedModePixels() != m_arrangedModePixels
+        || head()->lastAppliedTransform() != m_arrangedTransform;
     if (mappingChanged && (!outputItem() || outputItem()->size() == previousItemSize)) {
-        m_arrangedModePixels = m_head->lastAppliedModePixels();
-        m_arrangedTransform = m_head->lastAppliedTransform();
+        m_arrangedModePixels = head()->lastAppliedModePixels();
+        m_arrangedTransform = head()->lastAppliedTransform();
     }
 }
 
 bool LogicalOutput::outputGeometryChangedSinceLastArrange() const
 {
-    if (!outputItem() || !m_head)
+    if (!outputItem() || !head())
         return false;
 
     // A mode or transform change is what moves the content into a different work
@@ -1105,8 +1170,8 @@ bool LogicalOutput::outputGeometryChangedSinceLastArrange() const
     return Placement::shouldMigrateRestoreRects(
         m_arrangedItemGeometry,
         geometry(),
-        m_arrangedModePixels != m_head->lastAppliedModePixels()
-            || m_arrangedTransform != m_head->lastAppliedTransform());
+        m_arrangedModePixels != head()->lastAppliedModePixels()
+            || m_arrangedTransform != head()->lastAppliedTransform());
 }
 
 void LogicalOutput::arrangeAllSurfaces()
@@ -1124,9 +1189,9 @@ void LogicalOutput::arrangeAllSurfaces()
     // Snapshot what this arrange laid the surfaces out against; the next call
     // compares against it.
     m_arrangedItemGeometry = geometry();
-    if (m_head) {
-        m_arrangedModePixels = m_head->lastAppliedModePixels();
-        m_arrangedTransform = m_head->lastAppliedTransform();
+    if (head()) {
+        m_arrangedModePixels = head()->lastAppliedModePixels();
+        m_arrangedTransform = head()->lastAppliedTransform();
     }
 }
 
@@ -1161,7 +1226,7 @@ QRectF LogicalOutput::validRect() const
 
 WOutputViewport *LogicalOutput::screenViewport() const
 {
-    return m_head ? m_head->screenViewport() : nullptr;
+    return head() ? head()->screenViewport() : nullptr;
 }
 
 QMargins LogicalOutput::compositorExclusiveZone() const
@@ -1218,12 +1283,12 @@ QRectF LogicalOutput::tileGeometry(SurfaceWrapper::TileMode mode, SurfaceWrapper
 // use Output::setOutputColor instead
 OutputConfig *LogicalOutput::config() const
 {
-    return m_head ? m_head->config() : nullptr;
+    return head() ? head()->config() : nullptr;
 }
 
 QString LogicalOutput::uuid() const
 {
-    return m_head ? m_head->uuid() : QString();
+    return head() ? head()->uuid() : QString();
 }
 
 void LogicalOutput::applyOutputColorConfig()

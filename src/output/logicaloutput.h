@@ -89,6 +89,17 @@ public:
     explicit LogicalOutput(WOutput *output, QObject *parent = nullptr);
     ~LogicalOutput() override;
 
+    // Physical heads owned by this logical output. Extension outputs have one
+    // source head; mirror mode adds mirror heads that present the same logical
+    // output instead of creating another LogicalOutput.
+    QList<OutputHead *> heads() const;
+    QList<OutputHead *> mirrorHeads() const;
+    OutputHead *sourceHead() const;
+    OutputHead *addMirrorHead(OutputHead *sourceHead, WOutput *output, QQmlEngine *engine);
+    void removeHead(OutputHead *head);
+    // The head whose geometry defines this logical output (source head when
+    // present, otherwise the first mirror head while legacy mirror objects
+    // still exist).
     OutputHead *head() const;
 
     void addSurface(SurfaceWrapper *surface) override;
@@ -167,6 +178,8 @@ public Q_SLOTS:
                         std::function<void(CommitColorResult)> resultCallback = nullptr);
 
 private:
+    void addHead(OutputHead *head, bool asSource = false);
+
     friend class SurfaceWrapper;
     friend class SessionOutput;
     // validGeometryForSurface(): moving surfaces to this output has to record the
@@ -237,7 +250,8 @@ private:
     void handleHeadGeometryApplied(const QSize &previousItemSize);
 
     QPointer<QQuickItem> m_debugMenuBar;
-    QPointer<OutputHead> m_head;
+    QList<OutputHead *> m_heads;
+    QPointer<OutputHead> m_sourceHead;
 
     QMargins m_exclusiveZone;
 

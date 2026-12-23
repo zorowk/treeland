@@ -41,10 +41,10 @@ std::pair<WOutputViewport *, QQuickItem *> findOutputItemProperties(WOutputItem 
 }
 } // namespace
 
-OutputHead::OutputHead(WOutput *output, Type type, QObject *parent)
-    : QObject(parent)
-    , m_type(type)
+OutputHead::OutputHead(WOutput *output, LogicalOutput *logicalOutput)
+    : QObject(logicalOutput)
     , m_woutput(output)
+    , m_logicalOutput(logicalOutput)
 {
     m_config = DConfigManager::instance()->outputConfig(getOutputId(output->handle()));
     connect(output, &WOutput::beforeDestroy, this, &OutputHead::invalidate, Qt::DirectConnection);
@@ -186,12 +186,12 @@ QString OutputHead::uuid() const
 
 bool OutputHead::isSource() const
 {
-    return m_type == Type::Source;
+    return !m_sourceHead;
 }
 
 bool OutputHead::isMirror() const
 {
-    return m_type == Type::Mirror;
+    return m_sourceHead;
 }
 
 OutputHead *OutputHead::sourceHead() const
@@ -201,12 +201,14 @@ OutputHead *OutputHead::sourceHead() const
 
 QObject *OutputHead::logicalOutput() const
 {
-    return parent();
+    return m_logicalOutput;
 }
 
 LogicalOutput *OutputHead::sourceOutput() const
 {
-    return m_sourceHead ? qobject_cast<LogicalOutput *>(m_sourceHead->logicalOutput()) : nullptr;
+    return m_sourceHead
+        ? qobject_cast<LogicalOutput *>(m_sourceHead->logicalOutput())
+        : nullptr;
 }
 
 std::pair<WOutputViewport *, QQuickItem *> OutputHead::outputItemProperties() const
@@ -449,7 +451,7 @@ void OutputHead::invalidate()
         return;
     m_invalidated = true;
 
-    if (m_type == Type::Mirror && m_outputViewport
+    if (isMirror() && m_outputViewport
         && !m_hardwareLayersOfSourceOutput.isEmpty()) {
         if (auto *window = m_outputViewport->outputRenderWindow()) {
             for (auto *layer : std::as_const(m_hardwareLayersOfSourceOutput))
