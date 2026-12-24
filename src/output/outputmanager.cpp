@@ -508,7 +508,8 @@ OutputHead *OutputManager::createAndRegisterMirrorOutput(WAYLIB_SERVER_NAMESPACE
     OutputHead *head = source->addHead(output);
     if (!head)
         return nullptr;
-    head->enable();
+    if (!head->applyMirrorDisplayMode())
+        head->enable();
     publishOutput(source);
     return head;
 }
@@ -1942,6 +1943,11 @@ void OutputManager::reconcileOutputGroups()
         markChanged(source);
     }
 
+    for (auto *source : std::as_const(m_outputs)) {
+        if (source && !source->mirrorHeads().isEmpty())
+            source->refreshMirrorModes();
+    }
+
     // 4. Layout membership and enable state follow the head relation.
     for (OutputHead *head : std::as_const(heads)) {
         if (!head || !head->output())
@@ -2469,6 +2475,8 @@ void OutputManager::testOrApplyConfiguration(WOutputManagerV1 *protocol,
 
         LogicalOutput *output = outputFor(state.output);
         const bool sourceHead = output && head == output->sourceHead();
+        if (state.enabled && !sourceHead)
+            head->markMirrorDisplayExplicit();
         if (state.enabled && sourceHead) {
             auto *layout = m_rootContainer->outputLayout();
             if (!layout || !m_rootContainer->outputs().contains(outputFor(state.output))) {
@@ -2617,6 +2625,9 @@ void OutputManager::handleOutputCommit(
             if (auto *head = outputHeadFor(output)) {
                 LogicalOutput *logical = outputFor(output);
                 const bool sourceHead = logical && head == logical->sourceHead();
+                if (sourceHead && logical && !logical->mirrorHeads().isEmpty())
+                    QMetaObject::invokeMethod(logical, &LogicalOutput::refreshMirrorModes,
+                                             Qt::QueuedConnection);
                 auto *layout = m_rootContainer->outputLayout();
                 if (layout && sourceHead) {
                     if (enabled && !layout->outputs().contains(output))

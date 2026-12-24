@@ -94,6 +94,7 @@ public:
     void attachHead(OutputHead *head);
     bool setSourceHead(OutputHead *head);
     OutputHead *detachHead(OutputHead *head);
+    void refreshMirrorModes();
     // The head whose geometry defines this logical output (the source head).
     OutputHead *head() const;
 

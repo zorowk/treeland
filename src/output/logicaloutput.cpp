@@ -165,6 +165,8 @@ OutputHead *LogicalOutput::addHead(WOutput *output)
         initializeHeadConnections(head);
         head->applyPendingGeometry();
         head->applyOutputColorConfig();
+        if (!head->applyMirrorDisplayMode())
+            head->enable();
     }
     updateSourceSharing();
     return head;
@@ -184,6 +186,8 @@ void LogicalOutput::attachHead(OutputHead *head)
         initializeHeadConnections(head);
         head->applyPendingGeometry();
         head->applyOutputColorConfig();
+        if (!head->applyMirrorDisplayMode())
+            head->enable();
     }
     updateSourceSharing();
 }
@@ -209,8 +213,21 @@ bool LogicalOutput::setSourceHead(OutputHead *head)
         candidate->applyPendingGeometry();
         candidate->applyOutputColorConfig();
     }
+    refreshMirrorModes();
     updateSourceSharing();
     return true;
+}
+
+void LogicalOutput::refreshMirrorModes()
+{
+    if (!m_sourceHead)
+        return;
+    for (auto *mirror : mirrorHeads()) {
+        if (mirror && !mirror->applyMirrorDisplayMode() && mirror->output()
+            && !mirror->output()->isEnabled()) {
+            mirror->enable();
+        }
+    }
 }
 
 OutputHead *LogicalOutput::detachHead(OutputHead *head)

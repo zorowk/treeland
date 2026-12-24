@@ -41,6 +41,61 @@ std::pair<WOutputViewport *, QQuickItem *> findOutputItemProperties(WOutputItem 
     Q_ASSERT(textureProxy);
     return std::make_pair(viewport, textureProxy);
 }
+
+double transformedAspectRatio(const QSize &baseSize, WOutput::Transform transform)
+{
+    if (baseSize.width() <= 0 || baseSize.height() <= 0)
+        return 0.0;
+    const bool rotated = int(transform) % 2 != 0;
+    const int width = rotated ? baseSize.height() : baseSize.width();
+    const int height = rotated ? baseSize.width() : baseSize.height();
+    return double(width) / double(height);
+}
+
+wlr_output_mode *bestMirrorMode(wlr_output *mirror,
+                                double targetAspectRatio,
+                                WOutput::Transform mirrorTransform)
+{
+    if (!mirror || targetAspectRatio <= 0.0)
+        return nullptr;
+
+    wlr_output_mode *best = nullptr;
+    double bestDifference = std::numeric_limits<double>::max();
+    bool bestExact = false;
+    bool bestPreferred = false;
+    qint64 bestArea = 0;
+    wlr_output_mode *mode = nullptr;
+    wl_list_for_each(mode, &mirror->modes, link) {
+        const double ratio = transformedAspectRatio({ mode->width, mode->height },
+                                                    mirrorTransform);
+        if (ratio <= 0.0)
+            continue;
+        const double difference = std::abs(ratio - targetAspectRatio) / targetAspectRatio;
+        const bool exact = difference <= 0.015;
+        const bool preferred = mode->preferred;
+        const qint64 area = qint64(mode->width) * mode->height;
+        const bool better = !best
+            || (exact && !bestExact)
+            || (exact == bestExact
+                && (difference + 1e-6 < bestDifference
+                    || (std::abs(difference - bestDifference) <= 1e-6
+                        && ((preferred && !bestPreferred)
+                            || (preferred == bestPreferred
+                                && mirror->current_mode == mode
+                                && mirror->current_mode != best)
+                            || (preferred == bestPreferred
+                                && (mirror->current_mode == mode) == (mirror->current_mode == best)
+                                && area > bestArea)))));
+        if (better) {
+            best = mode;
+            bestDifference = difference;
+            bestExact = exact;
+            bestPreferred = preferred;
+            bestArea = area;
+        }
+    }
+    return best;
+}
 } // namespace
 
 OutputHead::OutputHead(WOutput *output, LogicalOutput *logicalOutput)
@@ -120,6 +175,7 @@ void OutputHead::createMirrorItem(OutputHead *proxy, QObject *treelandOutputObje
     if (!proxy || !engine)
         return;
     setSourceHead(proxy);
+    m_mirrorDisplayExplicit = false;
     QQmlComponent delegate(engine, "Treeland", "MirrorOutput");
     QObject *obj = delegate.createWithInitialProperties(
         {
@@ -157,6 +213,7 @@ bool OutputHead::hasPresentation() const
 void OutputHead::resetPresentation()
 {
     setSharedSource(false);
+    m_mirrorDisplayExplicit = false;
     if (m_sourceViewportConnection) {
         disconnect(m_sourceViewportConnection);
         m_sourceViewportConnection = {};
@@ -470,6 +527,67 @@ void OutputHead::enable()
                            << "cached:" << cachedEnabled
                            << "was enabled:" << outputEnabled;
     }
+}
+
+bool OutputHead::applyMirrorDisplayMode()
+{
+    if (!m_sourceHead || m_mirrorDisplayExplicit)
+        return false;
+    auto *native = output();
+    auto *sourceNative = m_sourceHead->output();
+    if (!native || !sourceNative)
+        return false;
+
+    auto *handle = native->handle();
+    auto *sourceHandle = sourceNative->handle();
+    if (!handle || !sourceHandle)
+        return false;
+    if (wl_list_empty(&handle->modes))
+        return false;
+
+    int sourceWidth = 0;
+    int sourceHeight = 0;
+    wlr_output_transformed_resolution(sourceHandle, &sourceWidth, &sourceHeight);
+    const double sourceAspect = sourceHeight > 0
+        ? double(sourceWidth) / double(sourceHeight)
+        : 0.0;
+    wlr_output_mode *mode = bestMirrorMode(handle,
+                                           sourceAspect,
+                                           static_cast<WOutput::Transform>(handle->transform));
+    if (!mode)
+        return false;
+
+    const qreal scale = preferredScaleFactor({ mode->width, mode->height });
+    if (handle->enabled && handle->current_mode == mode
+        && qFuzzyCompare(double(handle->scale), double(scale))) {
+        native->setProperty("_Enabled", true);
+        return true;
+    }
+
+    WOutputStateGuard state;
+    wlr_output_state_set_enabled(state.get(), true);
+    wlr_output_state_set_mode(state.get(), mode);
+    wlr_output_state_set_scale(state.get(), scale);
+    wlr_output_state_set_transform(state.get(), handle->transform);
+    wlr_output_state_set_adaptive_sync_enabled(
+        state.get(),
+        handle->adaptive_sync_status == WLR_OUTPUT_ADAPTIVE_SYNC_ENABLED);
+    if (!wlr_output_commit_state(handle, state.get())) {
+        qCCritical(lcTlCore, "commit failed on mirror output %s", handle->name);
+        return false;
+    }
+
+    applyPendingGeometry();
+    native->setProperty("_Enabled", true);
+    qCInfo(lcTlOutput) << "Selected mirror mode" << QSize(mode->width, mode->height)
+                       << "scale" << scale << "for" << handle->name
+                       << "to match source ratio" << sourceAspect;
+    return true;
+}
+
+void OutputHead::markMirrorDisplayExplicit()
+{
+    m_mirrorDisplayExplicit = true;
 }
 
 void OutputHead::updateOutputHardwareLayers()

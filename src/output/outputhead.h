@@ -92,6 +92,13 @@ public:
     bool setExtraState(WOutputHelper::ExtraState state);
     WOutputHelper::ExtraState extraState() const;
     void enable();
+    // In copy mode a mirror head selects its advertised mode with the closest
+    // aspect ratio to the source head's displayed resolution. It never edits the
+    // saved OutputConfig, so leaving copy mode can restore the user's mode.
+    bool applyMirrorDisplayMode();
+    // A client commit to a mirror head is an explicit user choice, so source
+    // changes must not replace that mode/scale with automatic selection.
+    void markMirrorDisplayExplicit();
     void updateOutputHardwareLayers();
     void setViewportRotation(WOutput::Transform transform);
     void applyOutputColorConfig();
@@ -136,4 +143,5 @@ private:
     qreal m_lastAppliedScale = 1.0;
     bool m_invalidated = false;
     bool m_sharingSource = false;
+    bool m_mirrorDisplayExplicit = false;
 };
