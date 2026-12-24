@@ -156,6 +156,7 @@ bool OutputHead::hasPresentation() const
 
 void OutputHead::resetPresentation()
 {
+    setSharedSource(false);
     if (m_sourceViewportConnection) {
         disconnect(m_sourceViewportConnection);
         m_sourceViewportConnection = {};
@@ -714,10 +715,25 @@ void OutputHead::setOutputColor(qreal brightness,
     renderWindow->update(viewport);
 }
 
+void OutputHead::setSharedSource(bool shared)
+{
+    if (m_sharingSource == shared)
+        return;
+    WOutput *native = m_woutput;
+    auto *handle = native ? native->handle() : nullptr;
+    if (!handle)
+        return;
+
+    wlr_output_lock_attach_render(handle, shared);
+    wlr_output_lock_software_cursors(handle, shared);
+    m_sharingSource = shared;
+}
+
 void OutputHead::invalidate()
 {
     if (m_invalidated)
         return;
+    setSharedSource(false);
     m_invalidated = true;
 
     if (m_sourceViewportConnection) {

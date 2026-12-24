@@ -42,6 +42,7 @@ struct wlr_output_power_v1_set_mode_event;
 
 WAYLIB_SERVER_BEGIN_NAMESPACE
 class WOutput;
+class WInputDevice;
 class WBackend;
 class WListenerOwner;
 class WOutputRenderWindow;
@@ -106,6 +107,13 @@ public:
     void applyOutputGroups() override;
 
     LogicalOutput *findOutputByUuid(const QString &uuid) const;
+    // Maps a physical input device's absolute/relative events to the logical
+    // area of the physical head it belongs to. Mirror heads map to their
+    // source LogicalOutput's layout geometry instead of their own off-layout
+    // WOutput.
+    void applyInputMapping(WAYLIB_SERVER_NAMESPACE::WInputDevice *device,
+                           WAYLIB_SERVER_NAMESPACE::WOutput *physicalOutput) const;
+    void refreshInputMappings();
 
 Q_SIGNALS:
     void modeChanged();

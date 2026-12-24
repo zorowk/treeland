@@ -10,6 +10,7 @@
 #include "core/shellhandler.h"
 #include "core/imcandidatepanelmanager.h"
 #include "seat/seatmanager.h"
+#include "output/outputmanager.h"
 
 #include <wcursor.h>
 #include <winputdevice.h>
@@ -151,14 +152,16 @@ void SessionSeatManager::handleNewVirtualPointer(wlr_virtual_pointer_v1_new_poin
         return;
 
     const auto updateMapping = [device, output = QPointer<WOutput>(output)] {
-        auto *seat = device->seat();
-        if (auto *cursor = seat ? seat->cursor() : nullptr)
-            wlr_cursor_map_input_to_output(cursor->handle(), device->handle(),
-                                           output ? output->handle() : nullptr);
+        if (auto *hardware = WaylandServer::instance()->outputHardware())
+            hardware->applyInputMapping(device, output);
     };
     updateMapping();
     connect(seat, &WSeat::cursorChanged, device, updateMapping);
     connect(output, &QObject::destroyed, device, updateMapping);
+    if (auto *hardware = WaylandServer::instance()->outputHardware()) {
+        connect(hardware, &OutputManager::outputsChanged, device, updateMapping);
+        connect(hardware, &OutputManager::configurationChanged, device, updateMapping);
+    }
 }
 
 WSeat *SessionSeatManager::fallbackSeat() const

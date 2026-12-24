@@ -32,6 +32,11 @@
 #include <limits>
 #include <utility>
 
+#include <libinput.h>
+#include <wcursor.h>
+#include <winputdevice.h>
+#include <wseat.h>
+
 #include <WBackend>
 #ifndef DISABLE_XWAYLAND
 #include <WXWayland>
@@ -55,6 +60,31 @@ bool hasSavedOutputState(OutputConfig *config)
                       || !config->scaleIsDefaultValue()
                       || !config->transformIsDefaultValue()
                       || !config->adaptiveSyncEnabledIsDefaultValue());
+}
+
+QString inputOutputName(WAYLIB_SERVER_NAMESPACE::WInputDevice *device)
+{
+    if (!device || !device->handle())
+        return {};
+    auto *handle = device->handle();
+    if (wlr_input_device_is_libinput(handle)) {
+        if (auto *libinputDevice = wlr_libinput_get_device_handle(handle)) {
+            if (const char *name = libinput_device_get_output_name(libinputDevice))
+                return QString::fromUtf8(name);
+        }
+    }
+    const char *name = nullptr;
+    switch (device->type()) {
+    case WInputDevice::Type::Pointer:
+        name = wlr_pointer_from_input_device(handle)->output_name;
+        break;
+    case WInputDevice::Type::Touch:
+        name = wlr_touch_from_input_device(handle)->output_name;
+        break;
+    default:
+        break;
+    }
+    return name ? QString::fromUtf8(name) : QString();
 }
 
 bool outputMatchesId(LogicalOutput *output, const QString &outputId)
@@ -196,6 +226,8 @@ OutputManager::OutputManager(RootSurfaceContainer *rootContainer,
     connect(m_rootContainer, &RootSurfaceContainer::primaryOutputChanged,
             this, &OutputManager::configurationChanged);
     connect(this, &OutputManager::modeChanged, this, &OutputManager::configurationChanged);
+    connect(this, &OutputManager::configurationChanged, this, &OutputManager::refreshInputMappings);
+    connect(this, &OutputManager::outputsChanged, this, &OutputManager::refreshInputMappings);
 
     m_placementTracker = std::make_unique<PlacementTracker>(m_rootContainer, this, this);
 }
@@ -1655,6 +1687,65 @@ LogicalOutput *OutputManager::findOutputByUuid(const QString &uuid) const
     return nullptr;
 }
 
+void OutputManager::applyInputMapping(WInputDevice *device, WOutput *physicalOutput) const
+{
+    if (!device || !device->handle())
+        return;
+    auto *seat = device->seat();
+    auto *cursor = seat ? seat->cursor() : nullptr;
+    if (!cursor)
+        return;
+
+    LogicalOutput *logical = physicalOutput ? outputFor(physicalOutput) : nullptr;
+    if (!logical || !logical->sourceHead()) {
+        wlr_cursor_map_input_to_output(cursor->handle(), device->handle(), nullptr);
+        wlr_cursor_map_input_to_region(cursor->handle(), device->handle(), nullptr);
+        return;
+    }
+
+    if (logical->sourceHead()->output() == physicalOutput) {
+        wlr_cursor_map_input_to_region(cursor->handle(), device->handle(), nullptr);
+        wlr_cursor_map_input_to_output(cursor->handle(), device->handle(),
+                                       physicalOutput->handle());
+        return;
+    }
+
+    // A mirror head is not in the output layout, so an absolute device bound to
+    // it must target the source logical area. The mirror presents that area
+    // scaled into its own frame.
+    const QRectF geometry = logical->geometry();
+    wlr_box box {
+        static_cast<int>(geometry.x()),
+        static_cast<int>(geometry.y()),
+        static_cast<int>(geometry.width()),
+        static_cast<int>(geometry.height()),
+    };
+    wlr_cursor_map_input_to_output(cursor->handle(), device->handle(), nullptr);
+    wlr_cursor_map_input_to_region(cursor->handle(), device->handle(), &box);
+}
+
+void OutputManager::refreshInputMappings()
+{
+    if (!m_backend)
+        return;
+
+    const auto devices = m_backend->inputDeviceList();
+    for (auto *device : std::as_const(devices)) {
+        WOutput *target = nullptr;
+        const QString name = inputOutputName(device);
+        if (!name.isEmpty()) {
+            for (auto *head : outputHeads()) {
+                auto *native = head ? head->output() : nullptr;
+                if (native && native->name() == name) {
+                    target = native;
+                    break;
+                }
+            }
+        }
+        applyInputMapping(device, target);
+    }
+}
+
 void OutputManager::notifyOutputGroupsChanged()
 {
     if (!m_outputGroupManager) {
@@ -1920,6 +2011,8 @@ void OutputManager::reconcileOutputGroups()
         m_mode = newMode;
         Q_EMIT modeChanged();
     }
+
+    refreshInputMappings();
 }
 
 void OutputManager::restoreExtensionModeFromConfig()

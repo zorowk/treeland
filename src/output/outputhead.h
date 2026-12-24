@@ -80,6 +80,9 @@ public:
     QObject *logicalOutput() const;
 
     void invalidate();
+    // Source heads that own mirror heads must render a complete primary frame
+    // and include the cursor in it, so every mirror viewer can reuse that frame.
+    void setSharedSource(bool shared);
 
     // Sync the QML item and viewport to the physical head's geometry.
     void applyGeometry(const QSize &modePixels, WOutput::Transform transform, qreal scale);
@@ -132,4 +135,5 @@ private:
     WOutput::Transform m_lastAppliedTransform = WOutput::Transform::Normal;
     qreal m_lastAppliedScale = 1.0;
     bool m_invalidated = false;
+    bool m_sharingSource = false;
 };

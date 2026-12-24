@@ -72,6 +72,15 @@ LogicalOutput *LogicalOutput::create(WOutput *output, QObject *parent)
     return o;
 }
 
+void LogicalOutput::updateSourceSharing()
+{
+    const bool shared = !mirrorHeads().isEmpty();
+    for (auto *head : std::as_const(m_heads)) {
+        if (head)
+            head->setSharedSource(shared && head == m_sourceHead);
+    }
+}
+
 void LogicalOutput::initializeHeadConnections(OutputHead *head)
 {
     if (!head)
@@ -155,7 +164,9 @@ OutputHead *LogicalOutput::addHead(WOutput *output)
         head->createMirrorItem(m_sourceHead, this);
         initializeHeadConnections(head);
         head->applyPendingGeometry();
+        head->applyOutputColorConfig();
     }
+    updateSourceSharing();
     return head;
 }
 
@@ -172,7 +183,9 @@ void LogicalOutput::attachHead(OutputHead *head)
         head->recreateMirrorPresentation(m_sourceHead, this);
         initializeHeadConnections(head);
         head->applyPendingGeometry();
+        head->applyOutputColorConfig();
     }
+    updateSourceSharing();
 }
 
 bool LogicalOutput::setSourceHead(OutputHead *head)
@@ -194,7 +207,9 @@ bool LogicalOutput::setSourceHead(OutputHead *head)
         candidate->recreateMirrorPresentation(head, this);
         initializeHeadConnections(candidate);
         candidate->applyPendingGeometry();
+        candidate->applyOutputColorConfig();
     }
+    updateSourceSharing();
     return true;
 }
 
@@ -207,6 +222,7 @@ OutputHead *LogicalOutput::detachHead(OutputHead *head)
         m_sourceHead = nullptr;
     head->resetPresentation();
     head->setParent(nullptr);
+    updateSourceSharing();
     return head;
 }
 

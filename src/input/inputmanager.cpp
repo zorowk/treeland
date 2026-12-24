@@ -10,6 +10,8 @@
 #include "common/treelandlogging.h"
 #include "modules/input-manager/inputmanagerinterfacev1.h"
 #include "seat/seatmanager.h"
+#include "core/waylandserver.h"
+#include "output/outputmanager.h"
 
 #include <libinput.h>
 #include <xkbcommon/xkbcommon.h>
@@ -521,6 +523,9 @@ void InputManager::onInputAssigned(WInputDevice *input)
                 this, &InputManager::refresh, Qt::UniqueConnection);
         return;
     }
+
+    if (auto *hardware = WaylandServer::instance()->outputHardware())
+        hardware->refreshInputMappings();
 
     if (input->type() == WInputDevice::Type::Keyboard) {
         if (input->handle()->type == WLR_INPUT_DEVICE_KEYBOARD) {

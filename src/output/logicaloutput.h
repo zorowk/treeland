@@ -160,6 +160,7 @@ public Q_SLOTS:
 
 private:
     void initializeHeadConnections(OutputHead *head);
+    void updateSourceSharing();
 
     friend class SurfaceWrapper;
     friend class SessionOutput;
