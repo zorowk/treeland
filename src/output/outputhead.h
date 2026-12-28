@@ -61,6 +61,7 @@ public:
     ~OutputHead() override;
 
     void recreateSourcePresentation();
+    bool rebindMirrorPresentation(OutputHead *source);
     void recreateMirrorPresentation(OutputHead *sourceHead);
     void resetPresentation();
     bool hasPresentation() const;
@@ -160,12 +161,13 @@ private:
     bool m_mirrorDisplayExplicit = false;
 
     void createSourceItem();
-    void createMirrorItem(OutputHead *proxy);
+    void createMirrorItem();
+    void unbindMirrorSource();
 
     QPointer<LogicalOutput> m_logicalOutput;
     QPointer<WOutput> m_woutput;
-    WOutputItem *m_item = nullptr;
-    WOutputViewport *m_outputViewport = nullptr;
+    QPointer<WOutputItem> m_item;
+    QPointer<WOutputViewport> m_outputViewport;
     OutputConfig *m_config = nullptr;
     QMetaObject::Connection m_sourceGeometryConnection;
     QJSValue m_rotationOutputHandler;

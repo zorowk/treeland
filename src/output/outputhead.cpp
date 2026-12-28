@@ -24,6 +24,7 @@
 #include <woutputlayout.h>
 #include <woutputrenderwindow.h>
 #include <woutputviewport.h>
+#include <wquicktextureproxy.h>
 
 #include <QQmlEngine>
 #include <QQmlComponent>
@@ -116,17 +117,14 @@ void OutputHead::createSourceItem()
             });
 }
 
-void OutputHead::createMirrorItem(OutputHead *proxy)
+void OutputHead::createMirrorItem()
 {
     QQmlEngine *engine = WaylandServer::instance()->qmlEngine();
-    if (!proxy || !engine)
+    if (!output() || !engine)
         return;
-    m_sourceGeometryConnection = connect(proxy->output(), &WOutput::transformedSizeChanged,
-                                         this, &OutputHead::contentGeometryChanged);
     QQmlComponent delegate(engine, "Treeland", "MirrorOutput");
     QObject *obj = delegate.createWithInitialProperties(
         {
-            { "sourceHead", QVariant::fromValue<QObject *>(proxy) },
             { "treelandOutput", QVariant::fromValue<QObject *>(logicalOutput()) },
             { "outputHead", QVariant::fromValue<QObject *>(this) },
         },
@@ -152,7 +150,7 @@ bool OutputHead::hasPresentation() const
 void OutputHead::resetPresentation()
 {
     setSharedSource(false);
-    disconnect(m_sourceGeometryConnection);
+    unbindMirrorSource();
     if (m_outputViewport)
         m_outputViewport->invalidate();
 
@@ -173,12 +171,49 @@ void OutputHead::recreateSourcePresentation()
     Q_EMIT presentationChanged();
 }
 
+void OutputHead::unbindMirrorSource()
+{
+    disconnect(m_sourceGeometryConnection);
+    m_sourceGeometryConnection = {};
+    if (m_item && m_item->property("sourceHead").isValid())
+        m_item->setProperty("sourceHead", QVariant::fromValue<QObject *>(nullptr));
+}
+
+bool OutputHead::rebindMirrorPresentation(OutputHead *source)
+{
+    if (!source || !source->output() || !source->screenViewport()
+        || source->screenViewport()->output() != source->output()
+        || !output() || !m_item || m_item->output() != output() || !m_outputViewport
+        || m_outputViewport->output() != output() || !m_outputViewport->input())
+        return false;
+
+    // MirrorOutput keeps its panel and content item. Changing sourceHead moves
+    // both the texture proxy and the render dependency to the new source.
+    auto *proxy = m_item->findChild<WQuickTextureProxy *>();
+    if (!proxy)
+        return false;
+    disconnect(m_sourceGeometryConnection);
+    if (!m_item->setProperty("sourceHead", QVariant::fromValue<QObject *>(source))
+        || proxy->sourceItem() != source->screenViewport()->compositedSource()
+        || m_outputViewport->depends() != QList<WOutputViewport *> { source->screenViewport() }) {
+        unbindMirrorSource();
+        return false;
+    }
+    m_sourceGeometryConnection = connect(source->output(), &WOutput::transformedSizeChanged,
+                                         this, &OutputHead::contentGeometryChanged);
+    Q_EMIT contentGeometryChanged();
+    return true;
+}
+
 void OutputHead::recreateMirrorPresentation(OutputHead *sourceHead)
 {
     resetPresentation();
     if (sourceHead)
-        createMirrorItem(sourceHead);
-    Q_EMIT contentGeometryChanged();
+        createMirrorItem();
+    if (!rebindMirrorPresentation(sourceHead)) {
+        resetPresentation();
+        Q_EMIT contentGeometryChanged();
+    }
     Q_EMIT presentationChanged();
 }
 
@@ -213,7 +248,7 @@ WOutput *OutputHead::output() const
 
 WOutputItem *OutputHead::outputItem() const
 {
-    return m_invalidated ? nullptr : m_item;
+    return m_invalidated ? nullptr : m_item.data();
 }
 
 WOutputViewport *OutputHead::screenViewport() const
@@ -960,7 +995,7 @@ void OutputHead::invalidate()
         return;
     m_invalidated = true;
     setSharedSource(false);
-    disconnect(m_sourceGeometryConnection);
+    unbindMirrorSource();
     Q_EMIT presentationChanged();
 
     if (m_outputViewport)

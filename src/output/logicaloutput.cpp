@@ -154,6 +154,7 @@ void LogicalOutput::prepareHeads(OutputHead *source, const QList<OutputHead *> &
 {
     // Promote a local member before releasing the outgoing source. A source
     // from another desktop can only be attached after all transfers detach.
+    const auto previousSource = m_sourceHead;
     const bool promote = source && source->logicalOutput() == this
         && (m_sourceHead != source || !source->hasPresentation());
     const bool selectModes = promote
@@ -172,13 +173,18 @@ void LogicalOutput::prepareHeads(OutputHead *source, const QList<OutputHead *> &
     }
 
     const QSet<OutputHead *> retained(members.cbegin(), members.cend());
-    const auto previous = m_heads;
+    auto previous = m_heads;
+    // Move retained viewers off the old texture before destroying its provider.
+    if (promote && previousSource && previous.removeOne(previousSource))
+        previous.append(previousSource);
     for (auto *head : previous) {
         if (!retained.contains(head)) {
             detachHead(head);
         } else if (promote && head != source) {
-            head->recreateMirrorPresentation(source);
-            initializeHeadPresentation(head);
+            if (head == previousSource || !head->rebindMirrorPresentation(source)) {
+                head->recreateMirrorPresentation(source);
+                initializeHeadPresentation(head);
+            }
             if (selectModes && head->active())
                 head->applyMirrorDisplayMode();
         }

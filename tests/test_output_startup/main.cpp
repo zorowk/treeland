@@ -509,6 +509,76 @@ private Q_SLOTS:
         QCOMPARE(locks(a), initialA);
     }
 
+    void retainedMirrorFollowsSource()
+    {
+        auto *server = WaylandServer::instance();
+        auto *hardware = server->outputHardware();
+        auto *groups = find_server_interface<OutputGroupManagerInterfaceV1>(server);
+        QVERIFY(groups);
+        const QString first = QString::fromLatin1(kUuid1);
+        const QString viewer = QString::fromLatin1(kUuid2);
+        const QString alternate = QStringLiteral("88888888-8888-8888-8888-888888888888");
+        auto *cfg = DConfigManager::instance()->outputConfig(QStringLiteral("RebindSN-B"));
+        QVERIFY(waitForConfigReady(cfg));
+        cfg->setUuid(alternate);
+        flushConfig(cfg);
+        auto *panel = addHeadlessOutputWithIdentity("Rebind", "SN-B");
+        QVERIFY(panel);
+        QTRY_VERIFY_WITH_TIMEOUT(hardware->outputHeadByUuid(alternate), 5s);
+        const QString name = groups->createGroup(first, { alternate, viewer });
+        QVERIFY(!name.isEmpty());
+        auto *a = hardware->outputHeadByUuid(first);
+        auto *b = hardware->outputHeadByUuid(alternate);
+        auto *c = hardware->outputHeadByUuid(viewer);
+        QVERIFY(a && b && c && a->isSource());
+        // An invalidated viewport must be replaced before it can sample B.
+        auto stamp = QDateTime::currentMSecsSinceEpoch() + 10000;
+        QPointer<WOutputItem> stale = c->outputItem();
+        QVERIFY(stale && c->screenViewport());
+        QSignalSpy rebuilt(c, &OutputHead::presentationChanged);
+        c->screenViewport()->invalidate();
+        hardware->writeOutputGroupMembership(alternate, name, 1, ++stamp);
+        groups->notifyOutputAvailabilityChanged();
+        QVERIFY(!stale);
+        QCOMPARE(rebuilt.size(), 1);
+        verifySharedFrame(b, c);
+
+        QPointer<WOutputItem> item = c->outputItem();
+        QPointer<WOutputViewport> viewport = c->screenViewport();
+        QVERIFY(item && viewport);
+        const QPointer<QQuickItem> input = viewport->input();
+        QSignalSpy presentations(c, &OutputHead::presentationChanged);
+        QSignalSpy ownership(c, &OutputHead::logicalOutputChanged);
+        QSignalSpy geometry(c, &OutputHead::contentGeometryChanged);
+        for (auto *next : { a, b }) {
+            geometry.clear();
+            hardware->writeOutputGroupMembership(next->uuid(), name, 1, ++stamp);
+            groups->notifyOutputAvailabilityChanged();
+            QVERIFY(item && viewport && input);
+            QCOMPARE(c->outputItem(), item.data());
+            QCOMPARE(c->screenViewport(), viewport.data());
+            QCOMPARE(viewport->output(), c->output());
+            QCOMPARE(viewport->input(), input.data());
+            QVERIFY(!geometry.isEmpty());
+            verifySharedFrame(next, c);
+        }
+
+        geometry.clear();
+        wlr_output_destroy(panel->handle());
+        QTRY_VERIFY_WITH_TIMEOUT(a->isSource(), 5s);
+        QVERIFY(!geometry.isEmpty());
+        QVERIFY(item && viewport);
+        QCOMPARE(c->outputItem(), item.data());
+        QCOMPARE(c->screenViewport(), viewport.data());
+        QVERIFY(presentations.isEmpty());
+        QVERIFY(ownership.isEmpty());
+        verifySharedFrame(a, c);
+        QVERIFY(groups->dissolveGroup(name));
+        QTRY_VERIFY_WITH_TIMEOUT(c->isSource(), 5s);
+        QVERIFY(!item && !viewport);
+        QVERIFY(c->screenViewport()->depends().isEmpty());
+    }
+
     void mirrorModeFailureKeepsCurrentPicture()
     {
         auto *server = WaylandServer::instance();

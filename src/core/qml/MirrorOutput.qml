@@ -8,7 +8,7 @@ import Waylib.Server
 OutputItem {
     id: outputItem
 
-    required property QtObject sourceHead
+    property QtObject sourceHead: null
     readonly property SourceOutput targetOutputItem: sourceHead?.outputItem instanceof SourceOutput
                                                       ? sourceHead.outputItem : null
     // Treeland::LogicalOutput wrapper, assigned by the owning logical output.
