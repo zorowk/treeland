@@ -1,10 +1,15 @@
 // Copyright (C) 2026 UnionTech Software Technology Co., Ltd.
 // SPDX-License-Identifier: Apache-2.0 OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
 
+#include "../headlessclientdriver.h"
 #include "core/rootsurfacecontainer.h"
 #include "core/treeland.h"
 #include "core/waylandserver.h"
 #include "dconfig/dconfigmanager.h"
+#include "dconfig/outputconfigext.h"
+#include "session/session.h"
+#include "session/sessionmanager.h"
+#include "session/sessionoutputmanager.h"
 #include "modules/output-group/outputgroupmanagerinterfacev1.h"
 #include "output/logicaloutput.h"
 #include "output/outputmanager.h"
@@ -18,6 +23,7 @@
 #include "test-environment.h"
 #include "treelandconfig.hpp"
 
+#include <wsocket.h>
 #include <wbackend.h>
 #include <wcursor.h>
 #include <woutput.h>
@@ -44,6 +50,7 @@
 #include <QtTest>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -743,8 +750,21 @@ private Q_SLOTS:
         cfg->setRefresh(60000);
         cfg->setScale(1.5);
         cfg->setTransform(WL_OUTPUT_TRANSFORM_90);
-        cfg->setX(2000);
-        cfg->setY(0);
+        // Saved coordinates are relative to the persistent desktop space.
+        // Earlier hotplug cases can leave the active layout at a nonzero origin.
+        const auto peers = outputManager->activeLayoutOutputs();
+        QVERIFY(!peers.isEmpty());
+        QVERIFY(peers.first()->basePosition());
+        QPoint origin = *peers.first()->basePosition();
+        for (auto *peer : peers) {
+            const auto position = peer->basePosition();
+            QVERIFY(position);
+            origin.setX(qMin(origin.x(), position->x()));
+            origin.setY(qMin(origin.y(), position->y()));
+        }
+        const QPoint saved = origin + QPoint(2000, 0);
+        setOutputConfigPosition(cfg, saved);
+        flushConfig(cfg);
 
         WOutput *wout = addHeadlessOutputWithIdentity("StartupDirect", "SN-D1", 1920, 1080);
         QVERIFY(wout);
@@ -759,6 +779,8 @@ private Q_SLOTS:
         QCOMPARE(wout->handle()->height, 1080);
         QCOMPARE(wout->scale(), 1.5);
         QCOMPARE(wout->orientation(), WOutput::Transform::R90);
+        QVERIFY(added->basePosition());
+        QCOMPARE(*added->basePosition(), saved);
         QCOMPARE(added->geometry(), QRectF(2000, 0, 720, 1280));
         QVERIFY2(added->isActive(), "saved-config restore must mark the output active");
         QSignalSpy geometry(added, &LogicalOutput::geometryChanged);
@@ -1345,6 +1367,194 @@ private Q_SLOTS:
         QCOMPARE(server->globalConfig()->primaryOutputId(), out1Id);
     }
 
+    void unplugSourceBeforeDisabledMirrorReconciles()
+    {
+        auto *server = WaylandServer::instance();
+        auto *hardware = server->outputHardware();
+        auto *groups = find_server_interface<OutputGroupManagerInterfaceV1>(server);
+        QVERIFY(groups);
+        auto *extra = addHeadlessOutputWithIdentity("Unplug", "SN-SOURCE");
+        QVERIFY(extra);
+        QTRY_VERIFY_WITH_TIMEOUT(hardware->outputFor(extra), 5s);
+        const auto mirrorId = QString::fromLatin1(kUuid2);
+        const auto name = groups->createGroup(hardware->outputFor(extra)->uuid(), { mirrorId });
+        QVERIFY(!name.isEmpty());
+        const QPointer<OutputHead> mirror = hardware->outputHeadByUuid(mirrorId);
+        QVERIFY(mirror && mirror->isMirror());
+        QVERIFY(mirror->disable());
+        m_extraWOutputs.removeOne(extra);
+        wlr_output_destroy(extra->handle());
+        QVERIFY(mirror && mirror->isSource());
+        QVERIFY(!mirror->active());
+        QVERIFY(!server->rootSurfaceContainer()->isActiveLayoutOutput(mirror->logicalOutput()));
+        QVERIFY(groups->dissolveGroup(name));
+    }
+
+    void crossGroupSourcePromotion()
+    {
+        auto *server = WaylandServer::instance();
+        auto *hardware = server->outputHardware();
+        auto *root = server->rootSurfaceContainer();
+        auto *groups = find_server_interface<OutputGroupManagerInterfaceV1>(server);
+        QVERIFY(groups);
+        for (const auto &group : groups->effectiveGroups())
+            QVERIFY(groups->dissolveGroup(group.name));
+
+        // Allocate two stable group names once. The two fixture outputs then
+        // stay independent while A-D are physically registered in every order.
+        const auto first = groups->createGroup(QString::fromLatin1(kUuid1), {});
+        const auto second = groups->createGroup(QString::fromLatin1(kUuid2), {});
+        QVERIFY(!first.isEmpty() && !second.isEmpty());
+        hardware->writeOutputGroupMembership(QString::fromLatin1(kUuid1), {}, 0, 0);
+        hardware->writeOutputGroupMembership(QString::fromLatin1(kUuid2), {}, 0, 0);
+        groups->notifyOutputAvailabilityChanged();
+
+        QStringList ids;
+        for (int i = 0; i < 4; ++i) {
+            auto *config = DConfigManager::instance()->outputConfig(
+                QStringLiteral("CrossSN-%1").arg(i));
+            QVERIFY(waitForConfigReady(config));
+            ids.append(QStringLiteral("00000000-0000-0000-0000-00000000030%1").arg(i));
+            config->setUuid(ids.last());
+            setOutputConfigPosition(config, QPoint(7680 + i * 1920, 0));
+            flushConfig(config);
+        }
+
+        const auto session = server->sessionManager()->globalSession();
+        HeadlessClientDriver client(session->socket()->fullServerName().toUtf8());
+        QVERIFY(client.start());
+        auto *leftWindow = createMappedWindow(client, 260, 180);
+        auto *rightWindow = createMappedWindow(client, 260, 180);
+        QVERIFY(leftWindow && rightWindow);
+        leftWindow->setPositionAutomatic(false);
+        rightWindow->setPositionAutomatic(false);
+
+        std::array<int, 4> order { 0, 1, 2, 3 };
+        int permutations = 0;
+        do {
+            std::array<WOutput *, 4> outputs {};
+            for (int i : order) {
+                outputs[i] = addHeadlessOutputWithIdentity("Cross", "SN-" + QByteArray::number(i));
+                QVERIFY(outputs[i]);
+                QTRY_VERIFY_WITH_TIMEOUT(hardware->isOutputAvailable(ids[i]), 5s);
+            }
+            // L1[A*, B], L2[C*, D].
+            hardware->writeOutputGroupMembership(ids[0], first, 1, 1);
+            hardware->writeOutputGroupMembership(ids[1], first, 2, 0);
+            hardware->writeOutputGroupMembership(ids[2], second, 1, 1);
+            hardware->writeOutputGroupMembership(ids[3], second, 2, 0);
+            groups->notifyOutputAvailabilityChanged();
+            QTRY_COMPARE_WITH_TIMEOUT(hardware->outputs().size(), 4, 5s);
+            const QPointer<LogicalOutput> left = hardware->outputFor(outputs[0]);
+            const QPointer<LogicalOutput> right = hardware->outputFor(outputs[2]);
+            QVERIFY(left && right && left != right);
+            QCOMPARE(left->output(), outputs[0]);
+            QCOMPARE(right->output(), outputs[2]);
+            QCOMPARE(hardware->outputFor(outputs[1]), left.data());
+            QCOMPARE(hardware->outputFor(outputs[3]), right.data());
+            hardware->setPrimaryOutput(left, true);
+            const auto preferred = left->getOutputId();
+            QTRY_COMPARE_WITH_TIMEOUT(server->globalConfig()->primaryOutputId(), preferred, 5s);
+            const auto leftBase = left->basePosition();
+            const auto rightBase = right->basePosition();
+            QVERIFY(leftBase && rightBase);
+            QCOMPARE(*leftBase, QPoint(7680, 0));
+            QCOMPARE(*rightBase, QPoint(11520, 0));
+            leftWindow->setOwnsOutput(left);
+            leftWindow->setPosition(left->geometry().topLeft() + QPointF(80, 80));
+            rightWindow->setOwnsOutput(right);
+            rightWindow->setPosition(right->geometry().topLeft() + QPointF(80, 80));
+            QCOMPARE(leftWindow->ownsOutput(), left.data());
+            QCOMPARE(rightWindow->ownsOutput(), right.data());
+            QSignalSpy leftMoves(leftWindow, &SurfaceWrapper::ownsOutputChanged);
+            QSignalSpy rightMoves(rightWindow, &SurfaceWrapper::ownsOutputChanged);
+            QSignalSpy published(hardware, &OutputManager::configurationChanged);
+
+            QSignalSpy outgoing(left->sourceHead(), &OutputHead::presentationChanged);
+            // One reconciliation to L1[B*, D], L2[C*, A].
+            hardware->writeOutputGroupMembership(ids[1], first, 2, 3);
+            hardware->writeOutputGroupMembership(ids[3], first, 3, 0);
+            hardware->writeOutputGroupMembership(ids[0], second, 3, 0);
+            groups->notifyOutputAvailabilityChanged();
+            QVERIFY(left && right);
+            // A should only rebuild as a mirror of C, never as a mirror of B.
+            QCOMPARE(outgoing.size(), 1);
+            QCOMPARE(left->output(), outputs[1]);
+            QCOMPARE(right->output(), outputs[2]);
+            QCOMPARE(hardware->outputFor(outputs[3]), left.data());
+            QCOMPARE(hardware->outputFor(outputs[0]), right.data());
+            QCOMPARE(left->heads().size(), 2);
+            QCOMPARE(right->heads().size(), 2);
+            QVERIFY(left->basePosition() && right->basePosition());
+            QCOMPARE(*left->basePosition(), *leftBase);
+            QCOMPARE(*right->basePosition(), *rightBase);
+            QCOMPARE(root->primaryOutput(), left.data());
+            QCOMPARE(server->globalConfig()->primaryOutputId(), preferred);
+            QVERIFY(!published.isEmpty());
+            const auto states = SessionOutputManager::configuration({ left.data(), right.data() });
+            QCOMPARE(states.size(), 4);
+            for (const auto &state : states) {
+                auto *desktop = hardware->outputFor(state.output);
+                QVERIFY(desktop && state.enabled);
+                QCOMPARE(QPoint(state.x, state.y), desktop->geometry().topLeft().toPoint());
+                QCOMPARE(root->outputLayout()->outputs().contains(state.output),
+                         desktop->output() == state.output);
+            }
+
+            published.clear();
+            QSignalSpy leftArrange(left.data(), &LogicalOutput::surfacesArranged);
+            QSignalSpy rightArrange(right.data(), &LogicalOutput::surfacesArranged);
+            int presentations = 0;
+            QObject observer;
+            std::array<uint32_t, 4> commits {};
+            for (int i : order) {
+                auto *head = hardware->outputHeadByUuid(ids[i]);
+                QVERIFY(head);
+                connect(head, &OutputHead::presentationChanged, &observer,
+                        [&presentations] { ++presentations; });
+                commits[i] = outputs[i]->handle()->commit_seq;
+            }
+            for (int repeat = 0; repeat < 3; ++repeat)
+                groups->notifyOutputAvailabilityChanged();
+            QVERIFY(leftArrange.isEmpty() && rightArrange.isEmpty());
+            QVERIFY(leftMoves.isEmpty() && rightMoves.isEmpty());
+            QVERIFY(published.isEmpty());
+            QCOMPARE(presentations, 0);
+            QCOMPARE(root->primaryOutput(), left.data());
+            QCOMPARE(leftWindow->ownsOutput(), left.data());
+            QCOMPARE(rightWindow->ownsOutput(), right.data());
+            for (int i : order)
+                QCOMPARE(outputs[i]->handle()->commit_seq, commits[i]);
+
+            // Exchange both sources. D and A keep their respective desktops
+            // while C and B must both detach before either can be attached.
+            hardware->writeOutputGroupMembership(ids[2], first, 4, 4);
+            hardware->writeOutputGroupMembership(ids[1], second, 4, 4);
+            groups->notifyOutputAvailabilityChanged();
+            QVERIFY(left && right);
+            QCOMPARE(left->output(), outputs[2]);
+            QCOMPARE(right->output(), outputs[1]);
+            QCOMPARE(hardware->outputFor(outputs[3]), left.data());
+            QCOMPARE(hardware->outputFor(outputs[0]), right.data());
+            QCOMPARE(root->primaryOutput(), left.data());
+            QVERIFY(leftMoves.isEmpty() && rightMoves.isEmpty());
+
+            for (int i : order)
+                hardware->writeOutputGroupMembership(ids[i], {}, 0, 0);
+            for (auto *output : outputs) {
+                m_extraWOutputs.removeOne(output);
+                wlr_output_destroy(output->handle());
+            }
+            groups->notifyOutputAvailabilityChanged();
+            QTRY_COMPARE_WITH_TIMEOUT(hardware->outputs().size(), 2, 5s);
+            ++permutations;
+        } while (std::next_permutation(order.begin(), order.end()));
+        QCOMPARE(permutations, 24);
+        client.stop();
+        QVERIFY(groups->dissolveGroup(first));
+        QVERIFY(groups->dissolveGroup(second));
+    }
+
     void singleOutputTopologyNormalizedAndRestored()
     {
         auto *server = WaylandServer::instance();
@@ -1372,6 +1582,10 @@ private Q_SLOTS:
                 layout->remove(base->output());
         }
         QCOMPARE(layout->outputs().size(), 0);
+
+        auto *unsaved = configManager->outputConfig(QStringLiteral("StartupNormSN-TMP"));
+        QVERIFY(waitForConfigReady(unsaved));
+        QVERIFY(!outputConfigHasPosition(unsaved));
 
         const QString topId = QStringLiteral("StartupNormSN-TOP");
         const QString botId = QStringLiteral("StartupNormSN-BOT");
@@ -1465,6 +1679,39 @@ private Q_SLOTS:
         QVERIFY(top && top->sourceHead() && bot && bot->sourceHead());
         QCOMPARE(top->geometry().topLeft(), QPointF(0, 0));
         QCOMPARE(bot->geometry().topLeft(), QPointF(0, 1080));
+
+        // Each axis has its own minimum. An explicitly saved origin on bot
+        // must survive both removal and reattachment of the left display.
+        for (auto *output : { wtop, wbot }) {
+            m_extraWOutputs.removeOne(output);
+            wlr_output_destroy(output->handle());
+        }
+        setOutputConfigPosition(cfgTop, QPoint(-1920, 120));
+        setOutputConfigPosition(cfgBot, QPoint(0, 0));
+        flushConfig(cfgTop);
+        flushConfig(cfgBot);
+        QVERIFY(outputConfigHasPosition(cfgBot));
+        wtop = addHeadlessOutputWithIdentity("StartupNorm", "SN-TOP");
+        wbot = addHeadlessOutputWithIdentity("StartupNorm", "SN-BOT");
+        QVERIFY(wtop && wbot);
+        top = outputManager->outputFor(wtop);
+        bot = outputManager->outputFor(wbot);
+        QVERIFY(top && bot);
+        QCOMPARE(top->geometry().topLeft(), QPointF(0, 120));
+        QCOMPARE(bot->geometry().topLeft(), QPointF(1920, 0));
+        m_extraWOutputs.removeOne(wtop);
+        wlr_output_destroy(wtop->handle());
+        QCOMPARE(bot->geometry().topLeft(), QPointF(0, 0));
+        wtop = addHeadlessOutputWithIdentity("StartupNorm", "SN-TOP");
+        QVERIFY(wtop);
+        top = outputManager->outputFor(wtop);
+        QVERIFY(top);
+        QCOMPARE(top->geometry().topLeft(), QPointF(0, 120));
+        QCOMPARE(bot->geometry().topLeft(), QPointF(1920, 0));
+        QCOMPARE(outputConfigPosition(cfgTop), QPoint(-1920, 120));
+        QCOMPARE(outputConfigPosition(cfgBot), QPoint(0, 0));
+        setOutputConfigPosition(cfgBot, QPoint(0, 1080));
+        flushConfig(cfgBot);
 
         // 5. Configured single-output mode targeting bot: unplugging and
         // re-plugging bot disables top and normalizes bot to (0, 0) while

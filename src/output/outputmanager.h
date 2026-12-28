@@ -138,20 +138,29 @@ private:
 
     using ChangedOutputs = QList<QPointer<LogicalOutput>>;
     void reconcileOutputGroups();
-    static void markOutputForRefresh(ChangedOutputs &changed, LogicalOutput *output);
-    void switchGroupSources(const QList<OutputGroupRuntime> &groups, ChangedOutputs &changed);
-    void updateHeadMembership(OutputHead *head,
-                              const QHash<QString, QString> &desiredMirrors,
-                              ChangedOutputs &changed);
-    void moveHeadAsMirror(OutputHead *head,
-                          LogicalOutput *owner,
-                          LogicalOutput *source,
-                          ChangedOutputs &changed);
-    void enableGroupSources(const QStringList &desiredSources, ChangedOutputs &changed);
-    void ensureMirrorAttachments(const QHash<QString, QString> &desiredMirrors,
-                                 ChangedOutputs &changed);
-    void syncOutputLayout(const QList<OutputHead *> &heads,
-                          const QStringList &desiredSources,
+    struct DesktopTarget
+    {
+        OutputHead *source;
+        QList<OutputHead *> members;
+        LogicalOutput *desktop = nullptr;
+    };
+    struct RetiringDesktop
+    {
+        LogicalOutput *desktop;
+        OutputHead *previousSource;
+    };
+    struct DesktopPlan
+    {
+        QStringList groupSources;
+        QList<DesktopTarget> changes;
+        QList<RetiringDesktop> retiring;
+    };
+    DesktopPlan planDesktops(const QList<OutputGroupRuntime> &groups) const;
+    void prepareDesktops(const DesktopPlan &plan);
+    ChangedOutputs applyDesktops(const DesktopPlan &plan);
+    void retireDesktops(const DesktopPlan &plan);
+    LogicalOutput *createIndependentDesktop(OutputHead *head);
+    void syncOutputLayout(const QStringList &desiredSources,
                           const ChangedOutputs &changed);
     void restorePrimaryOutput(const QStringList &desiredSources);
     void notifyOutputGroupsChanged();
@@ -184,12 +193,11 @@ private:
                       LogicalOutput *targetOutput,
                       LogicalOutput *sourceOutput);
     void saveCurrentConfig(LogicalOutput *output);
+    void saveIndependentPosition(LogicalOutput *output, OutputConfig *config) const;
     void publishOutput(LogicalOutput *outputObject);
     void restoreOutputConfig(WAYLIB_SERVER_NAMESPACE::WOutput *output,
                              LogicalOutput *outputObject);
     void restoreExtensionOutput(LogicalOutput *outputObject);
-    QPoint toBasePosition(QPoint layoutPosition) const;
-    QPoint toLayoutPosition(QPoint basePosition) const;
     void scheduleGeometryUpdate();
     void flushGeometryUpdate();
     void syncDesktopGeometries();

@@ -118,10 +118,17 @@ void SessionWorkspace::syncOutputs()
         return;
     QList<QPointer<WOutput>> outputs;
     for (auto *output : m_root->outputs()) {
-        connect(output, &LogicalOutput::activeChanged, this, &SessionWorkspace::syncOutputs, Qt::UniqueConnection);
-        if (!output->isActive())
+        // A source swap keeps the model row. Wait for layout registration
+        // before announcing its replacement to workspace clients.
+        connect(output, &LogicalOutput::sourceHeadChanged, this, &SessionWorkspace::syncOutputs,
+                Qt::ConnectionType(Qt::QueuedConnection | Qt::UniqueConnection));
+        auto *native = output->output();
+        // Grouping several desktops detaches all outgoing heads before
+        // rowsRemoved is emitted for each retiring desktop.
+        if (!native)
             continue;
-        if (auto *native = output->output())
+        connect(output, &LogicalOutput::activeChanged, this, &SessionWorkspace::syncOutputs, Qt::UniqueConnection);
+        if (output->isActive())
             outputs.append(native);
     }
     for (const auto &output : std::as_const(m_outputs)) {

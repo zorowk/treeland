@@ -25,6 +25,9 @@ struct head_slot {
     struct zwlr_output_mode_v1 *mode;
     char name[64];
     int enabled;
+    int positioned;
+    int32_t x;
+    int32_t y;
 };
 
 enum { MAX_MIRRORS = OUTPUT_GROUP_TEST_MAX_OUTPUTS };
@@ -63,6 +66,11 @@ struct test_ctx {
     struct group_proxy queued;
 
     struct output_group_server_state server;
+    int32_t source_x;
+    int32_t source_y;
+    int mirror_saved_x;
+    int mirror_saved_y;
+    int mirror_has_position;
     char uuid[OUTPUT_GROUP_TEST_MAX_OUTPUTS][64];
 
     struct zwlr_output_manager_v1 *wlrManager;
@@ -309,10 +317,11 @@ static void head_current_mode_event(void *data, struct zwlr_output_head_v1 *head
 
 static void head_position_event(void *data, struct zwlr_output_head_v1 *head, int32_t x, int32_t y)
 {
-    (void)data;
     (void)head;
-    (void)x;
-    (void)y;
+    struct head_slot *slot = data;
+    slot->positioned = 1;
+    slot->x = x;
+    slot->y = y;
 }
 
 static void head_transform_event(void *data, struct zwlr_output_head_v1 *head, int32_t transform)
@@ -954,18 +963,24 @@ static int set_source_sequence_dissolve_verify(struct test_ctx *ctx)
     return ctx->queued.removed_count == 1;
 }
 
-// Reconfiguring the outputs through wlr-output-management tears copy mode down
-// and re-applies it from the groups. The protocol state must end up matching
-// what is actually rendered, also when the apply changes nothing about output
-// availability (here: the mirror head only moves).
+// A mirror-only position request must leave the shared desktop and the
+// connector's independent extension position untouched.
 static int run_output_management_apply(struct test_ctx *ctx)
 {
     if (!ctx->wlrManager || !ctx->headsDone || !read_server_state(ctx))
         return 0;
 
     struct head_slot *slot = head_for_uuid(ctx, ctx->uuid[1]);
-    if (!slot)
+    struct head_slot *source = head_for_uuid(ctx, ctx->uuid[0]);
+    const int mirror = find_output(&ctx->server, ctx->uuid[1]);
+    if (!slot || !source || mirror < 0 || !source->positioned || !slot->positioned
+        || slot->x != source->x || slot->y != source->y)
         return 0;
+    ctx->source_x = source->x;
+    ctx->source_y = source->y;
+    ctx->mirror_saved_x = ctx->server.saved_x[mirror];
+    ctx->mirror_saved_y = ctx->server.saved_y[mirror];
+    ctx->mirror_has_position = ctx->server.has_position[mirror];
 
     struct zwlr_output_configuration_v1 *configuration =
         zwlr_output_manager_v1_create_configuration(ctx->wlrManager, ctx->wlrSerial);
@@ -1027,7 +1042,15 @@ static int output_management_apply_verify(struct test_ctx *ctx)
 
         const int sourceIndex = find_output(&ctx->server, ctx->uuid[0]);
         const int mirrorIndex = find_output(&ctx->server, ctx->uuid[1]);
-        if (p->mirror_count == 1 && strcmp(p->mirrors[0], ctx->uuid[1]) == 0
+        const struct head_slot *source = head_for_uuid(ctx, ctx->uuid[0]);
+        const struct head_slot *mirror = head_for_uuid(ctx, ctx->uuid[1]);
+        if (sourceIndex >= 0 && mirrorIndex >= 0 && source && mirror
+            && source->x == ctx->source_x && source->y == ctx->source_y
+            && mirror->x == source->x && mirror->y == source->y
+            && ctx->server.saved_x[mirrorIndex] == ctx->mirror_saved_x
+            && ctx->server.saved_y[mirrorIndex] == ctx->mirror_saved_y
+            && ctx->server.has_position[mirrorIndex] == ctx->mirror_has_position
+            && p->mirror_count == 1 && strcmp(p->mirrors[0], ctx->uuid[1]) == 0
             && ctx->server.is_copy[mirrorIndex]
             && ctx->server.proxy_index[mirrorIndex] == sourceIndex) {
             return 1;

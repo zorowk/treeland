@@ -134,26 +134,60 @@ bool LogicalOutput::setSourceHead(OutputHead *head)
 {
     if (!head || !m_heads.contains(head))
         return false;
-    if (m_sourceHead == head && head->hasPresentation())
-        return true;
-
-    if (m_sourceHead)
-        disconnect(m_sourceHead, &OutputHead::activeChanged, this, &LogicalOutput::activeChanged);
-    m_sourceHead = head;
-    connect(head, &OutputHead::activeChanged, this, &LogicalOutput::activeChanged);
-    head->recreateSourcePresentation();
-    initializeHeadPresentation(head);
-
-    Q_EMIT sourceHeadChanged();
-    Q_EMIT configChanged();
-
-    for (auto *candidate : std::as_const(m_heads)) {
-        if (!candidate || candidate == head)
-            continue;
-        candidate->recreateMirrorPresentation(head);
-        initializeHeadPresentation(candidate);
-    }
+    if (m_sourceHead != head || !head->hasPresentation())
+        prepareHeads(head, m_heads);
     return true;
+}
+
+bool LogicalOutput::matchesHeads(OutputHead *source, const QList<OutputHead *> &members) const
+{
+    return m_sourceHead == source && m_heads.size() == members.size()
+        && std::all_of(members.cbegin(), members.cend(), [this](OutputHead *head) {
+               return head->logicalOutput() == this;
+           });
+}
+
+void LogicalOutput::prepareHeads(OutputHead *source, const QList<OutputHead *> &members)
+{
+    // Promote a local member before releasing the outgoing source. A source
+    // from another desktop can only be attached after all transfers detach.
+    const bool promote = source && source->logicalOutput() == this
+        && (m_sourceHead != source || !source->hasPresentation());
+    if (promote) {
+        if (m_sourceHead)
+            disconnect(m_sourceHead, &OutputHead::activeChanged, this, &LogicalOutput::activeChanged);
+        m_sourceHead = source;
+        connect(source, &OutputHead::activeChanged, this, &LogicalOutput::activeChanged);
+        source->recreateSourcePresentation();
+        initializeHeadPresentation(source);
+        Q_EMIT sourceHeadChanged();
+        Q_EMIT configChanged();
+    }
+
+    const QSet<OutputHead *> retained(members.cbegin(), members.cend());
+    const auto previous = m_heads;
+    for (auto *head : previous) {
+        if (!retained.contains(head)) {
+            detachHead(head);
+        } else if (promote && head != source) {
+            head->recreateMirrorPresentation(source);
+            initializeHeadPresentation(head);
+        }
+    }
+}
+
+void LogicalOutput::applyHeads(OutputHead *source, const QList<OutputHead *> &members)
+{
+    if (source != m_sourceHead) {
+        Q_ASSERT(!source->logicalOutput());
+        attachHead(source, true);
+    }
+    for (auto *member : members) {
+        if (member->logicalOutput() == this)
+            continue;
+        Q_ASSERT(!member->logicalOutput());
+        attachHead(member);
+    }
 }
 
 OutputHead *LogicalOutput::detachHead(OutputHead *head)

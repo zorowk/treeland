@@ -16,7 +16,7 @@
 | 初始 output 描述 | bind manager v4 并 roundtrip | 一个 head、`name`、`description`、virtual mode 的 `size`、`current_mode`、`enabled`、`position`、`transform`、`scale`、`adaptive_sync` 与携带 serial 的 `done`；仅在固定刷新率时要求 `refresh` | P |
 | enabled configuration test | 用最新 serial 创建 configuration，为唯一 head 调用 `enable_head`、custom mode、position、transform、scale、adaptive-sync 后 `test` | 唯一 `succeeded`，无 `failed/cancelled`；不改变 output 状态 | P |
 | disabled configuration test | 新 configuration 对唯一 head 调用 `disable_head` 后 `test` | 唯一 `succeeded`，不关闭 fixture output | P |
-| apply 的业务结果 | enabled configuration 设置 custom `1920×1080`、position `(37,53)`、`transform=90°`、`scale=2` 后 `apply` | `succeeded`，fixture 从真实 production output 读取到 enabled、坐标 `(37,53)`、90° 与 scale 2 | E |
+| apply 的业务结果 | enabled configuration 设置 custom `1920×1080`、position `(37,53)`、`transform=90°`、`scale=2` 后 `apply` | `succeeded`，fixture 从真实 production output 读取到 enabled、单屏投影坐标 `(0,0)`、90° 与 scale 2 | E |
 | 恢复配置 | 用新 serial apply `(0,0)`、normal transform、scale 1 | `succeeded`，真实 output 回到 `(0,0)`、normal、scale 1 | E |
 | manager/head/mode 生命周期 | `stop`、收到 `finished`，release head 与 virtual mode | `finished` 恰好一次，client 可释放子资源 | P |
 
@@ -30,7 +30,7 @@ manager。`WaylandServer::init()` 通过 `m_server->attach<WOutputManagerV1>()` 
 `wlr_output_test_state()` 后回传 `succeeded`；`apply` 则进入 production render/commit job，完成后
 由 `WaylandServer::onOutputCommitFinished()` 发送 `succeeded`、更新 output layout。fixture 随后读取
 `RootSurfaceContainer` 中同一个 `WOutput` 的 `WOutputItem`，并读取该 output 的 production
-orientation/scale。因此 `(37,53)`、90°、scale 2 及回滚 `(0,0)`、normal、scale 1 是 E 级输出布局
+orientation/scale。因此单屏请求 `(37,53)` 后的投影 `(0,0)`、90°、scale 2 及回滚 `(0,0)`、normal、scale 1 是 E 级输出布局
 结果，而不仅是 client 收到了成功 event。
 
 ### E 级覆盖流程
@@ -42,7 +42,7 @@ orientation/scale。因此 `(37,53)`、90°、scale 2 及回滚 `(0,0)`、normal
 3. production `WOutputManagerV1` 发出 apply signal，`WaylandServer` 对真实 output 建立 commit job；成功
    回调更新 output layout 并发送 configuration `succeeded`；
 4. client 在成功 event 后调用 fixture，fixture 从同一个 production `WOutputItem` 读取位置，并从
-   同一个 `WOutput` 读取 orientation 和 scale，必须分别为 `(37,53)`、90°、2；
+   同一个 `WOutput` 读取 orientation 和 scale，必须分别为 `(0,0)`、90°、2；
 5. client 用新 serial apply normal、scale 1、`(0,0)`，并以相同的 production state readback
    验证恢复。
 

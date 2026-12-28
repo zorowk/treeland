@@ -93,6 +93,9 @@ public:
     bool isActive() const;
     std::optional<QPoint> basePosition() const { return m_basePosition; }
     void setBasePosition(QPoint position) { m_basePosition = position; }
+    bool matchesHeads(OutputHead *source, const QList<OutputHead *> &members) const;
+    void prepareHeads(OutputHead *source, const QList<OutputHead *> &members);
+    void applyHeads(OutputHead *source, const QList<OutputHead *> &members);
     void attachHead(OutputHead *head, bool asSource = false);
     bool setSourceHead(OutputHead *head);
     OutputHead *detachHead(OutputHead *head);

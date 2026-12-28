@@ -929,11 +929,25 @@ void OutputManager::outputRemoved(WOutput *output)
         return;
     }
 
+    // Resolve the surviving group without the unplugged head. The first
+    // mirror in attachment order need not be the designated successor.
     OutputHead *replacement = nullptr;
-    for (auto *candidate : owner->mirrorHeads()) {
-        if (candidate && candidate->output()) {
-            replacement = candidate;
-            break;
+    if (m_outputGroupManager && !owner->mirrorHeads().isEmpty()) {
+        auto members = outputGroupMembers();
+        members.removeIf([this](const auto &member) { return !isOutputAvailable(member.uuid); });
+        for (const auto &group : m_outputGroupManager->resolveGroups(members)) {
+            auto *candidate = outputHeadByUuid(group.sourceUuid);
+            if (candidate && candidate->logicalOutput() == owner
+                && m_groupOutputs.value(group.name) == owner) {
+                replacement = candidate;
+                break;
+            }
+        }
+    }
+    if (!replacement) {
+        for (auto *candidate : owner->mirrorHeads()) {
+            if (candidate->active() && (!replacement || candidate->uuid() < replacement->uuid()))
+                replacement = candidate;
         }
     }
 
@@ -951,6 +965,13 @@ void OutputManager::outputRemoved(WOutput *output)
         delete head;
     } else {
         removeFromRootContainer(owner);
+        // A disable and an unplug may precede the queued group update.
+        // Keep the disabled connectors registered without re-enabling them.
+        for (auto *mirror : owner->mirrorHeads()) {
+            owner->detachHead(mirror);
+            if (mirror->output())
+                createIndependentDesktop(mirror);
+        }
         owner->detachHead(head);
         applyNormalizedLayout();
         delete head;
@@ -1251,8 +1272,15 @@ void OutputManager::saveCurrentConfig(LogicalOutput *output)
     outputConfig->setAdaptiveSyncEnabled(
         wlrOutput->adaptive_sync_status == WLR_OUTPUT_ADAPTIVE_SYNC_ENABLED);
 
-    if (output->mirrorHeads().isEmpty() && output->basePosition())
-        setOutputConfigPosition(outputConfig, *output->basePosition());
+    saveIndependentPosition(output, outputConfig);
+}
+
+void OutputManager::saveIndependentPosition(LogicalOutput *output, OutputConfig *config) const
+{
+    // Even a group with one remaining head owns its position independently of the connector.
+    const auto base = output->basePosition();
+    if (base && output->mirrorHeads().isEmpty() && m_groupOutputs.key(output).isEmpty())
+        setOutputConfigPosition(config, *base);
 }
 
 void OutputManager::publishOutput(LogicalOutput *outputObject)
@@ -1481,13 +1509,8 @@ LogicalOutput *OutputManager::outputAtCursor() const
 {
     const QPoint cursorPosition = QCursor::pos();
     for (auto *output : std::as_const(m_outputs)) {
-        if (!output || !output->sourceHead())
-            continue;
-        auto *item = output->sourceHead()->outputItem();
-        if (!item)
-            continue;
-        const QRectF geometry(item->position(), item->size());
-        if (geometry.contains(cursorPosition))
+        if (m_rootContainer->isActiveLayoutOutput(output)
+            && output->geometry().contains(cursorPosition))
             return output;
     }
     return m_rootContainer->primaryOutput();
@@ -1599,188 +1622,145 @@ void OutputManager::applyOutputGroups()
 void OutputManager::reconcileOutputGroups()
 {
     const auto groups = m_outputGroupManager->effectiveGroups();
-    QHash<QString, QString> desiredMirrors; // mirror uuid -> source uuid
-    QStringList desiredSources;
-    for (const auto &group : std::as_const(groups)) {
-        if (group.sourceUuid.isEmpty())
-            continue;
-        desiredSources.append(group.sourceUuid);
-        for (const auto &mirrorUuid : std::as_const(group.mirrorUuids))
-            desiredMirrors.insert(mirrorUuid, group.sourceUuid);
+    const auto plan = planDesktops(groups);
+    // Wake only a former mirror returning to an independent desktop.
+    for (const auto &target : plan.changes) {
+        if (target.source->isMirror() && target.members.size() == 1
+            && !plan.groupSources.contains(target.source->uuid()))
+            target.source->setPower(true);
     }
+    prepareDesktops(plan);
+    const auto changed = applyDesktops(plan);
+    retireDesktops(plan);
 
-    ChangedOutputs changed;
-    switchGroupSources(groups, changed);
-
-    const auto heads = outputHeads();
-    for (auto *head : heads)
-        updateHeadMembership(head, desiredMirrors, changed);
-
-    const bool membershipChanged = !changed.isEmpty();
-    enableGroupSources(desiredSources, changed);
-    ensureMirrorAttachments(desiredMirrors, changed);
-    syncOutputLayout(heads, desiredSources, changed);
-    restorePrimaryOutput(desiredSources);
+    syncOutputLayout(plan.groupSources, changed);
+    restorePrimaryOutput(plan.groupSources);
     const Mode previousMode = m_mode;
     updateModeFromGroups(groups);
     // modeChanged already publishes transitions between copy and extension.
     // A second group or a source swap can change mappings within copy mode.
-    if (membershipChanged && previousMode == m_mode)
+    if (!changed.isEmpty() && previousMode == m_mode)
         Q_EMIT configurationChanged();
 }
 
-void OutputManager::markOutputForRefresh(ChangedOutputs &changed, LogicalOutput *output)
+OutputManager::DesktopPlan OutputManager::planDesktops(const QList<OutputGroupRuntime> &groups) const
 {
-    if (output && !changed.contains(output))
-        changed.append(output);
-}
+    DesktopPlan plan;
+    QList<DesktopTarget> targets;
+    QSet<OutputHead *> grouped;
+    QSet<LogicalOutput *> reserved;
 
-void OutputManager::switchGroupSources(const QList<OutputGroupRuntime> &groups,
-                                       ChangedOutputs &changed)
-{
-    // Resolve representative changes before splitting or merging outputs.
-    // The requested source can already be a mirror of the outgoing source.
+    // Reserve surviving groups before any head changes owner. The old source
+    // may be leaving even though another member keeps the desktop alive.
     for (const auto &group : groups) {
-        auto *next = outputHeadByUuid(group.sourceUuid);
-        auto *owner = next ? next->logicalOutput() : nullptr;
-        if (!owner || !owner->sourceHead())
-            continue;
-        // A re-enabled or replugged source initially owns an independent
-        // output. Return it to the group's surviving desktop before merging.
-        auto *desktop = m_groupOutputs.value(group.name).data();
-        if (desktop && desktop != owner && desktop->sourceHead()
-            && group.mirrorUuids.contains(desktop->sourceHead()->uuid())
-            && owner->heads().size() == 1) {
-            removeHeadFromLayout(desktop->output());
-            removeHeadFromLayout(next->output());
-            owner->detachHead(next);
-            desktop->attachHead(next, true);
-            if (m_rootContainer->primaryOutput() == owner)
-                setPrimaryOutput(desktop);
-            destroyLogicalOutput(owner, desktop);
-            markOutputForRefresh(changed, desktop);
-            continue;
-        }
-        if (next->isSource())
-            continue;
-        auto *previous = owner->sourceHead();
-        if (!group.mirrorUuids.contains(previous->uuid())
-            && isOutputAvailable(previous->uuid()))
-            continue;
-        removeHeadFromLayout(previous->output());
-        owner->setSourceHead(next);
-        markOutputForRefresh(changed, owner);
-    }
-}
-
-void OutputManager::updateHeadMembership(OutputHead *head,
-                                         const QHash<QString, QString> &desiredMirrors,
-                                         ChangedOutputs &changed)
-{
-    auto *owner = head ? head->logicalOutput() : nullptr;
-    if (!owner || !head->output())
-        return;
-
-    const auto it = desiredMirrors.constFind(head->uuid());
-    auto *source = it == desiredMirrors.cend() ? nullptr : findOutputByUuid(it.value());
-    if (source && source->sourceHead()) {
-        if (source != owner)
-            moveHeadAsMirror(head, owner, source, changed);
-        return;
-    }
-
-    if (head->isSource())
-        return;
-    if (!owner->sourceHead()) {
-        owner->setSourceHead(head);
-        markOutputForRefresh(changed, owner);
-        return;
-    }
-
-    // A mirror leaving its group gets an independent desktop.
-    owner->detachHead(head);
-    auto *promoted = createNormalOutput(head);
-    m_outputs.append(promoted);
-    registerOutput(promoted, head->active());
-    if (head->output()->isEnabled())
-        restoreOutputConfig(head->output(), promoted);
-    else
-        publishOutput(promoted);
-    markOutputForRefresh(changed, promoted);
-}
-
-void OutputManager::moveHeadAsMirror(OutputHead *head,
-                                     LogicalOutput *owner,
-                                     LogicalOutput *source,
-                                     ChangedOutputs &changed)
-{
-    const bool wasSource = head->isSource();
-    const bool wasPrimary = wasSource && m_rootContainer->primaryOutput() == owner;
-    owner->detachHead(head);
-    source->attachHead(head);
-    markOutputForRefresh(changed, owner);
-    markOutputForRefresh(changed, source);
-    if (!wasSource)
-        return;
-
-    if (wasPrimary) {
-        auto *output = source->sourceHead()->output();
-        setPrimaryOutput(output && output->isEnabled() ? source : nullptr);
-    }
-    if (owner->heads().isEmpty()) {
-        destroyLogicalOutput(owner, source);
-        return;
-    }
-
-    // Detaching the source leaves the remaining members without a role.
-    owner->setSourceHead(owner->heads().first());
-}
-
-void OutputManager::enableGroupSources(const QStringList &desiredSources, ChangedOutputs &changed)
-{
-    for (const auto &uuid : desiredSources) {
-        LogicalOutput *source = findOutputByUuid(uuid);
+        auto *source = outputHeadByUuid(group.sourceUuid);
         if (!source)
             continue;
-        OutputHead *sourceHead = source->sourceHead();
-        if (!sourceHead || !sourceHead->output())
-            continue;
-        auto *woutput = sourceHead->output();
-        if (!sourceHead->active())
-            sourceHead->enable();
-        if (auto *layout = m_rootContainer->outputLayout();
-            sourceHead->active() && layout && !layout->outputs().contains(woutput)) {
-            layout->autoAdd(woutput);
+        plan.groupSources.append(group.sourceUuid);
+        DesktopTarget target { source, { source } };
+        for (const auto &uuid : group.mirrorUuids) {
+            if (auto *mirror = outputHeadByUuid(uuid))
+                target.members.append(mirror);
         }
-        markOutputForRefresh(changed, source);
+        auto *previous = m_groupOutputs.value(group.name).data();
+        for (auto *member : std::as_const(target.members)) {
+            grouped.insert(member);
+            if (previous && member->logicalOutput() == previous && !reserved.contains(previous)) {
+                target.desktop = previous;
+                reserved.insert(previous);
+            }
+        }
+        targets.append(target);
     }
+
+    // Keep disabled heads independent too, ready for a subsequent enable.
+    auto heads = outputHeads();
+    std::sort(heads.begin(), heads.end(), [](OutputHead *a, OutputHead *b) {
+        return a->uuid() < b->uuid();
+    });
+    for (auto *head : std::as_const(heads)) {
+        if (head->output() && !grouped.contains(head))
+            targets.append(DesktopTarget { head, { head } });
+    }
+
+    // On a split, the old source keeps its desktop unless a surviving group
+    // already claimed it. A new group can then reuse its source's old owner.
+    for (auto &target : targets) {
+        auto *owner = target.source->logicalOutput();
+        if (!target.desktop && target.source->isSource() && !reserved.contains(owner)) {
+            target.desktop = owner;
+            reserved.insert(owner);
+        }
+    }
+    for (auto &target : targets) {
+        auto *owner = target.source->logicalOutput();
+        if (!target.desktop && owner && !reserved.contains(owner)) {
+            target.desktop = owner;
+            reserved.insert(owner);
+        }
+        if (!target.desktop || !target.desktop->matchesHeads(target.source, target.members))
+            plan.changes.append(target);
+    }
+
+    for (auto *desktop : m_outputs) {
+        if (!reserved.contains(desktop))
+            plan.retiring.append(RetiringDesktop { desktop, desktop->sourceHead() });
+    }
+    return plan;
 }
 
-void OutputManager::ensureMirrorAttachments(const QHash<QString, QString> &desiredMirrors,
-                                            ChangedOutputs &changed)
+LogicalOutput *OutputManager::createIndependentDesktop(OutputHead *head)
 {
-    // A requested source may itself have moved during the membership pass.
-    for (auto it = desiredMirrors.cbegin(); it != desiredMirrors.cend(); ++it) {
-        OutputHead *head = outputHeadByUuid(it.key());
-        LogicalOutput *source = findOutputByUuid(it.value());
-        if (!head || !source || !source->sourceHead())
+    auto *desktop = createNormalOutput(head);
+    m_outputs.append(desktop);
+    registerOutput(desktop, head->active());
+    if (head->active() && head->output()->isEnabled())
+        restoreOutputConfig(head->output(), desktop);
+    else
+        publishOutput(desktop);
+    return desktop;
+}
+
+void OutputManager::prepareDesktops(const DesktopPlan &plan)
+{
+    for (const auto &target : plan.changes) {
+        if (!target.desktop)
             continue;
-        LogicalOutput *owner = head->logicalOutput();
-        if (owner == source && head->isMirror())
-            continue;
-        if (owner) {
-            owner->detachHead(head);
-            markOutputForRefresh(changed, owner);
-            if (owner->heads().isEmpty())
-                destroyLogicalOutput(owner, source);
-        }
-        source->attachHead(head);
-        markOutputForRefresh(changed, source);
+        if (target.desktop->sourceHead() != target.source)
+            removeHeadFromLayout(target.desktop->output());
+        target.desktop->prepareHeads(target.source, target.members);
+    }
+    for (const auto &entry : plan.retiring) {
+        removeHeadFromLayout(entry.desktop->output());
+        entry.desktop->prepareHeads(nullptr, {});
     }
 }
 
-void OutputManager::syncOutputLayout(const QList<OutputHead *> &heads,
-                                     const QStringList &desiredSources,
+OutputManager::ChangedOutputs OutputManager::applyDesktops(const DesktopPlan &plan)
+{
+    ChangedOutputs changed;
+    for (const auto &target : plan.changes) {
+        auto *desktop = target.desktop ? target.desktop : createIndependentDesktop(target.source);
+        desktop->applyHeads(target.source, target.members);
+        changed.append(desktop);
+    }
+    return changed;
+}
+
+void OutputManager::retireDesktops(const DesktopPlan &plan)
+{
+    // The old source now belongs to the desktop receiving these windows.
+    for (const auto &entry : plan.retiring) {
+        auto *desktop = entry.desktop;
+        auto *destination = entry.previousSource ? entry.previousSource->logicalOutput() : nullptr;
+        Q_ASSERT(desktop->heads().isEmpty());
+        if (m_rootContainer->primaryOutput() == desktop)
+            setPrimaryOutput(destination);
+        destroyLogicalOutput(desktop, destination);
+    }
+}
+
+void OutputManager::syncOutputLayout(const QStringList &desiredSources,
                                      const ChangedOutputs &changed)
 {
     // Leaving a group restores the representative's independent position.
@@ -1794,13 +1774,13 @@ void OutputManager::syncOutputLayout(const QList<OutputHead *> &heads,
             desktop->setBasePosition(outputConfigPosition(config));
     }
 
-    for (OutputHead *head : heads) {
-        if (!head || !head->output())
-            continue;
+    auto *layout = m_rootContainer->outputLayout();
+    for (auto *head : outputHeads()) {
         auto *woutput = head->output();
-        auto *layout = m_rootContainer->outputLayout();
-        if (head->isSource()) {
-            if (head->active() && layout && !layout->outputs().contains(woutput))
+        if (!woutput)
+            continue;
+        if (head->isSource() && head->active()) {
+            if (layout && !layout->outputs().contains(woutput))
                 layout->autoAdd(woutput);
         } else {
             removeHeadFromLayout(woutput);
@@ -1844,8 +1824,19 @@ void OutputManager::restorePrimaryOutput(const QStringList &desiredSources)
     // A fresh session can have a primary without a persisted connector ID.
     auto *preferred = configuredPrimaryId.isEmpty()
         ? m_primaryHead.data() : outputHeadById(configuredPrimaryId);
-    if (preferred && preferred->active())
-        setPrimaryOutput(outputFor(preferred->output()));
+    if (!preferred || !preferred->active())
+        return;
+
+    // A connector moving between two live groups does not take primary
+    // status away from the surviving desktop. On split, follow it again.
+    auto *destination = preferred->logicalOutput();
+    if (primary && destination && primary != destination
+        && desiredSources.contains(primary->uuid())
+        && desiredSources.contains(destination->uuid())
+        && !m_groupOutputs.key(primary).isEmpty())
+        return;
+    if (destination != m_rootContainer->primaryOutput())
+        setPrimaryOutput(destination);
 }
 
 void OutputManager::restoreExtensionModeFromConfig()
@@ -1919,11 +1910,12 @@ void OutputManager::restoreExtensionOutput(LogicalOutput *outputObject)
         return;
     }
 
-    if (saved && outputConfigHasPosition(config))
+    if (outputConfigHasPosition(config))
         outputObject->setBasePosition(outputConfigPosition(config));
-    else if (m_session)
-        outputObject->setBasePosition(
-            toBasePosition(m_session->outputManager()->defaultPosition(outputObject).toPoint()));
+    else if (m_session) {
+        const auto pos = m_session->outputManager()->defaultPosition(outputObject).toPoint();
+        outputObject->setBasePosition(pos + m_layoutOrigin);
+    }
 
     if (!applySavedOutputState(outputObject,
                                width,
@@ -1941,52 +1933,41 @@ void OutputManager::restoreExtensionOutput(LogicalOutput *outputObject)
     // including the viewport rotation, before the commit frame is rendered.
 }
 
-QPoint OutputManager::toBasePosition(QPoint layoutPosition) const
-{
-    return layoutPosition + m_layoutOrigin;
-}
-
-QPoint OutputManager::toLayoutPosition(QPoint basePosition) const
-{
-    return basePosition - m_layoutOrigin;
-}
-
 void OutputManager::applyNormalizedLayout(const QHash<WOutput *, QPoint> &basePositions)
 {
     auto *layout = m_rootContainer ? m_rootContainer->outputLayout() : nullptr;
     if (!layout)
         return;
 
-    const bool multiple = layout->outputs().size() > 1;
     QList<LogicalOutput *> desktops;
-    QPoint origin;
     for (auto *desktop : std::as_const(m_outputs)) {
-        auto *source = desktop->output();
-        if (!source || source->layout() != layout)
-            continue;
+        if (m_rootContainer->isActiveLayoutOutput(desktop))
+            desktops.append(desktop);
+    }
 
+    std::optional<QPoint> origin;
+    for (auto *desktop : std::as_const(desktops)) {
+        auto *source = desktop->output();
         // A single desktop has no relative offset. Preserve its saved base.
         const auto requested = basePositions.constFind(source);
-        if (multiple && requested != basePositions.cend())
+        if (desktops.size() > 1 && requested != basePositions.cend())
             desktop->setBasePosition(*requested);
         if (!desktop->basePosition()) {
             auto *saved = desktop->config();
             desktop->setBasePosition(configurationReady(saved) && outputConfigHasPosition(saved)
                                          ? outputConfigPosition(saved)
-                                         : toBasePosition(source->position()));
+                                         : source->position() + m_layoutOrigin);
         }
         const QPoint base = *desktop->basePosition();
-        origin = desktops.isEmpty() ? base
-            : QPoint(qMin(origin.x(), base.x()), qMin(origin.y(), base.y()));
-        desktops.append(desktop);
+        origin = origin ? QPoint(qMin(origin->x(), base.x()), qMin(origin->y(), base.y())) : base;
     }
 
-    m_layoutOrigin = origin;
+    m_layoutOrigin = origin.value_or(QPoint());
     for (auto *desktop : std::as_const(desktops)) {
         auto *source = desktop->output();
         if (!source || source->layout() != layout)
             continue;
-        const QPoint target = toLayoutPosition(*desktop->basePosition());
+        const QPoint target = *desktop->basePosition() - m_layoutOrigin;
         if (source->position() != target)
             layout->move(source, target);
     }
@@ -2151,6 +2132,8 @@ void OutputManager::testOrApplyConfiguration(WOutputManagerV1 *protocol,
                                              wlr_output_configuration_v1 *config,
                                              bool onlyTest)
 {
+    // Every position in this request is relative to the same published layout.
+    const QPoint requestOrigin = m_layoutOrigin;
     QList<WOutputState> states = protocol->stateListPending(config);
 
     const auto enabledOutputCount = std::count_if(
@@ -2179,7 +2162,7 @@ void OutputManager::testOrApplyConfiguration(WOutputManagerV1 *protocol,
             OutputHead *head = outputHeadFor(state.output);
             OutputConfig *outputConfig = head ? head->config() : nullptr;
             if (!configurationReady(outputConfig)
-                || !hasSavedOutputState(outputConfig)) {
+                || !hasSavedOutputState(outputConfig) || !outputConfigHasPosition(outputConfig)) {
                 configsValid = false;
                 break;
             }
@@ -2258,7 +2241,7 @@ void OutputManager::testOrApplyConfiguration(WOutputManagerV1 *protocol,
         const bool sourceHead = head->isSource();
         if (state.enabled && sourceHead) {
             const QPoint base = savedBasePositions.isEmpty()
-                ? toBasePosition(QPoint(state.x, state.y))
+                ? QPoint(state.x, state.y) + requestOrigin
                 : savedBasePositions.value(state.output);
             m_pendingOutputConfig.basePositions.insert(state.output, base);
         }
@@ -2439,12 +2422,8 @@ void OutputManager::answerPendingConfiguration(bool ok)
             if (!state.enabled || !outputConfig) {
                 continue;
             }
-            // Only the source head persists a layout position; a mirror head
-            // never owns a desktop position.
-            if (sourceHead && layoutOutputCount > 1 && output->mirrorHeads().isEmpty()
-                && output->basePosition()) {
-                setOutputConfigPosition(outputConfig, *output->basePosition());
-            }
+            if (sourceHead && layoutOutputCount > 1)
+                saveIndependentPosition(output, outputConfig);
             // A pending state may omit the mode (meaning "leave it alone");
             // never persist a zero size in that case.
             if (state.mode

@@ -4,7 +4,7 @@ include("../HeadlessIntegrationTest.cmake")
 
 treeland_add_headless_integration_test(
     NAME test_placement_tracker
-    SOURCES main.cpp
+    SOURCES main.cpp ../headlessclientdriver.h
     HEADLESS_OUTPUTS 1
     TIMEOUT 60
 )

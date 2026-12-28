@@ -378,7 +378,8 @@ int protocol_test_run(const char *socket_name)
         goto done;
     stage = 8;
     if (!wait_for_committed_transform(&state, WL_OUTPUT_TRANSFORM_90) || state.output_count != 1
-        || !state.enabled || state.x != 37 || state.y != 53 || state.scale_milli != 2000)
+        || !state.enabled || state.x || state.y || state.scale_milli != 2000
+        || events.position_x || events.position_y)
         goto done;
     // Dispatch the events the commit produced (a new serial for the next
     // configuration) before creating it.

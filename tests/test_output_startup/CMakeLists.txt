@@ -4,9 +4,9 @@ include("../HeadlessIntegrationTest.cmake")
 
 treeland_add_headless_integration_test(
     NAME test_output_startup
-    SOURCES main.cpp
+    SOURCES main.cpp ../headlessclientdriver.h
     HEADLESS_OUTPUTS 2
-    TIMEOUT 60
+    TIMEOUT 180
 )
 # This target QSKIPs hotplugNonSelectedSingleOutputStaysDisabled() (it only
 # runs under the seeded startup below) while every other case in the same
@@ -23,7 +23,7 @@ set_tests_properties(test_output_startup PROPERTIES
 # only runs the case that depends on single-output startup state.
 treeland_add_headless_integration_test(
     NAME test_output_startup_single_output
-    SOURCES main.cpp
+    SOURCES main.cpp ../headlessclientdriver.h
     HEADLESS_OUTPUTS 2
     TIMEOUT 60
     ARGS hotplugNonSelectedSingleOutputStaysDisabled

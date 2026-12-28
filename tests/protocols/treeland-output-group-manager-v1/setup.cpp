@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
 #include "core/rootsurfacecontainer.h"
 #include "core/waylandserver.h"
+#include "dconfig/outputconfigext.h"
 #include "modules/output-group/outputgroupmanagerinterfacev1.h"
 #include "output/logicaloutput.h"
 #include "server-bridge.h"
@@ -52,6 +53,10 @@ output_group_server_state readState(WaylandServer *server)
         snprintf(state.uuids[i], OUTPUT_GROUP_TEST_MAX_NAME, "%s", head->uuid().toUtf8().constData());
         snprintf(state.names[i], OUTPUT_GROUP_TEST_MAX_NAME, "%s", head->output()->name().toUtf8().constData());
         state.is_enabled[i] = head->output()->isEnabled() ? 1 : 0;
+        const auto saved = outputConfigPosition(head->config());
+        state.saved_x[i] = saved.x();
+        state.saved_y[i] = saved.y();
+        state.has_position[i] = outputConfigHasPosition(head->config());
         state.is_source[i] = owner && owner->sourceHead() == head ? 1 : 0;
         state.is_copy[i] = state.is_source[i] ? 0 : 1;
         if (state.is_copy[i]) {
