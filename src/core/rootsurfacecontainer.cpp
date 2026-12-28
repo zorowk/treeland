@@ -70,9 +70,7 @@ void RootSurfaceContainer::init(WServer *server)
     m_outputLayoutListenerOwner = std::make_unique<WListenerOwner>();
     m_outputLayout->listeners(m_outputLayoutListenerOwner.get())->add(
         &m_outputLayout->handle()->events.change, this, [this] {
-        for (auto output : std::as_const(outputs())) {
-            output->updatePositionFromLayout();
-        }
+        Q_EMIT outputLayoutChanged();
         ensureCursorVisible();
         // The layout may have moved/removed the output under the cursor, so
         // refresh the cache even without a cursor motion event.

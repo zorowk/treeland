@@ -8,6 +8,7 @@
 
 #include "common/treelandlogging.h"
 #include "output/logicaloutput.h"
+#include "core/rootsurfacecontainer.h"
 #include "core/waylandserver.h"
 #include "dconfig/dconfigmanager.h"
 #include "outputconfig.hpp"
@@ -105,6 +106,8 @@ void OutputHead::createSourceItem()
     Q_ASSERT(outputItem);
     auto *contentItem = WaylandServer::instance()->window()->contentItem();
     outputItem->setParentItem(contentItem);
+    // A source swap recreates the wallpaper item without recreating the desktop.
+    outputItem->stackBefore(WaylandServer::instance()->rootSurfaceContainer());
     outputItem->setOutput(output());
     setOutputItem(outputItem);
     obj->setParent(this);
@@ -302,32 +305,26 @@ qreal OutputHead::preferredScaleFactor(const QSize &pixelSize) const
                               handle->phys_width, handle->phys_height);
 }
 
+QSizeF OutputHead::logicalSize(QSize modePixels, WOutput::Transform transform, qreal scale)
+{
+    if (modePixels.isEmpty() || !std::isfinite(scale) || scale <= 0)
+        return {};
+    if (int(transform) % 2 != 0)
+        modePixels.transpose();
+    return QSizeF(modePixels) / scale;
+}
+
 void OutputHead::applyGeometry(const QSize &modePixels, WOutput::Transform transform, qreal scale)
 {
-    if (!modePixels.isValid() || modePixels.isEmpty() || !std::isfinite(scale) || scale <= 0.0)
+    // The renderer may need a pending mode before the backend accepts it.
+    // Only a committed WOutput can supply the desktop geometry.
+    const QSizeF size = logicalSize(modePixels, transform, scale);
+    if (size.isEmpty())
         return;
-
-    QSize logical = modePixels;
-    if (int(transform) % 2 != 0)
-        logical.transpose();
-
-    const QSizeF itemSize(logical.width() / scale, logical.height() / scale);
-    const QSizeF previousItemSize = m_item ? m_item->size() : QSizeF();
-    if (m_item) {
-        m_item->setWidth(itemSize.width());
-        m_item->setHeight(itemSize.height());
-    }
-    if (m_outputViewport) {
-        m_outputViewport->setWidth(modePixels.width() / scale);
-        m_outputViewport->setHeight(modePixels.height() / scale);
-    }
-
-    m_lastAppliedModePixels = modePixels;
-    m_lastAppliedTransform = transform;
-    m_lastAppliedScale = scale;
-
-    if (!m_item || m_item->size() == previousItemSize)
-        Q_EMIT geometryApplied(previousItemSize.toSize());
+    if (m_item)
+        m_item->setSize(size);
+    if (m_outputViewport)
+        m_outputViewport->setSize(QSizeF(modePixels) / scale);
 }
 
 bool OutputHead::setTransform(WOutput::Transform transform)

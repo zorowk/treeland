@@ -23,6 +23,7 @@
 #include <woutput.h>
 #include <woutputitem.h>
 #include <woutputlayout.h>
+#include <wscopedvalue.h>
 #include <wlr_all.h>
 
 #include <QAbstractItemModel>
@@ -225,8 +226,9 @@ private Q_SLOTS:
     {
         auto *server = WaylandServer::instance();
         QVERIFY(server && server->outputHardware());
-        QCOMPARE(server->outputHardware()->outputs().size(), 1);
-        QCOMPARE(server->outputHardware()->outputs().first()->heads().size(), 2);
+        // Only the first case starts mirrored. Cleanup dissolves all groups.
+        QVERIFY(server->outputHardware()->findOutputByUuid(QString::fromLatin1(kUuid1)));
+        QVERIFY(server->outputHardware()->findOutputByUuid(QString::fromLatin1(kUuid2)));
     }
 
     void cleanup()
@@ -250,10 +252,6 @@ private Q_SLOTS:
         }
         m_extraWOutputs.clear();
 
-        if (outputManager) {
-            QTRY_VERIFY_WITH_TIMEOUT(outputManager->outputs().size() == 2, 10s);
-        }
-
         server->globalConfig()->setSingleOutputId(QString());
         server->globalConfig()->setPrimaryOutputId(QString());
 
@@ -265,6 +263,7 @@ private Q_SLOTS:
         }
 
         if (outputManager && layout) {
+            QTRY_COMPARE_WITH_TIMEOUT(outputManager->outputs().size(), 2, 10s);
             for (LogicalOutput *output : std::as_const(outputManager->outputs())) {
                 if (!output || !output->output())
                     continue;
@@ -314,6 +313,37 @@ private Q_SLOTS:
         QCOMPARE(groups.first().name, QString::fromLatin1(kStartupGroupName));
         QCOMPARE(groups.first().sourceUuid, QString::fromLatin1(kUuid1));
         QCOMPARE(groups.first().mirrorUuids, QStringList { QString::fromLatin1(kUuid2) });
+
+        const QRectF desktop = out1->geometry();
+        QVERIFY(!desktop.isEmpty());
+        QCOMPARE(out1->rect(), QRectF(QPointF(), desktop.size()));
+        QSignalSpy geometry(out1, &LogicalOutput::geometryChanged);
+        QSignalSpy arranged(out1, &LogicalOutput::surfacesArranged);
+
+        // A presentation can resize before its backend commit or be discarded.
+        sourceHead->applyGeometry({ 1500, 1000 }, WOutput::R90, 1.25);
+        QCOMPARE(sourceHead->outputItem()->size(), QSizeF(800, 1200));
+        QCOMPARE(out1->geometry(), desktop);
+        sourceHead->applyPendingGeometry();
+
+        auto *panel = mirrorHead->output();
+        WOutputStateGuard previous;
+        wlr_output_state_set_custom_mode(previous.get(), panel->size().width(),
+                                         panel->size().height(), panel->handle()->refresh);
+        wlr_output_state_set_transform(previous.get(), panel->handle()->transform);
+        wlr_output_state_set_scale(previous.get(), panel->scale());
+        WOutputStateGuard mirror;
+        wlr_output_state_set_custom_mode(mirror.get(), 1280, 1024, 0);
+        wlr_output_state_set_transform(mirror.get(), WL_OUTPUT_TRANSFORM_90);
+        wlr_output_state_set_scale(mirror.get(), 1.25f);
+        QVERIFY(mirrorHead->commitConfiguration(mirror.get(), true));
+        QCoreApplication::sendPostedEvents(outputManager, QEvent::MetaCall);
+        QCOMPARE(mirrorHead->outputItem()->size(), QSizeF(819.2, 1024));
+        QVERIFY(mirrorHead->commitConfiguration(previous.get(), true));
+        QCoreApplication::sendPostedEvents(outputManager, QEvent::MetaCall);
+        QCOMPARE(out1->geometry(), desktop);
+        QVERIFY(geometry.isEmpty());
+        QVERIFY(arranged.isEmpty());
     }
 
 #ifndef DISABLE_DDM
@@ -406,7 +436,7 @@ private Q_SLOTS:
         WOutput *wout = addHeadlessOutputWithIdentity("StartupMirror", "SN-M1");
         QVERIFY(wout);
 
-        QTRY_COMPARE_WITH_TIMEOUT(out1->heads().size(), 2, 10s);
+        QTRY_COMPARE_WITH_TIMEOUT(out1->heads().size(), 3, 10s);
         LogicalOutput *added = outputManager->findOutputByUuid(QString::fromLatin1(kUuid3));
         QCOMPARE(added, out1);
         OutputHead *mirrorHead = nullptr;
@@ -729,9 +759,59 @@ private Q_SLOTS:
         QCOMPARE(wout->handle()->height, 1080);
         QCOMPARE(wout->scale(), 1.5);
         QCOMPARE(wout->orientation(), WOutput::Transform::R90);
-        QCOMPARE(added->geometry().topLeft(), QPointF(2000, 0));
+        QCOMPARE(added->geometry(), QRectF(2000, 0, 720, 1280));
         QVERIFY2(added->isActive(), "saved-config restore must mark the output active");
+        QSignalSpy geometry(added, &LogicalOutput::geometryChanged);
+        QSignalSpy arranged(added, &LogicalOutput::surfacesArranged);
+        // A same-size rotation must not make the next scale-only resize migrate.
+        WOutputStateGuard rotation;
+        wlr_output_state_set_transform(rotation.get(), WL_OUTPUT_TRANSFORM_270);
+        QVERIFY(added->sourceHead()->commitConfiguration(rotation.get(), true));
+        QCoreApplication::sendPostedEvents(outputManager, QEvent::MetaCall);
+        QVERIFY(geometry.isEmpty());
+        QVERIFY(arranged.isEmpty());
+
+        WOutputStateGuard scale;
+        wlr_output_state_set_scale(scale.get(), 1.25f);
+        QVERIFY(added->sourceHead()->commitConfiguration(scale.get(), true));
+        QCoreApplication::sendPostedEvents(outputManager, QEvent::MetaCall);
+        QCOMPARE(added->geometry(), QRectF(2000, 0, 864, 1536));
+        QCOMPARE(geometry.size(), 1);
+        QCOMPARE(arranged.size(), 1);
+        QVERIFY(!arranged.first().first().toBool());
     }
+
+    void layoutMovesPublishTogether()
+    {
+        auto *server = WaylandServer::instance();
+        auto *hardware = server->outputHardware();
+        auto *layout = server->rootSurfaceContainer()->outputLayout();
+        auto *first = hardware->findOutputByUuid(QString::fromLatin1(kUuid1));
+        auto *second = hardware->findOutputByUuid(QString::fromLatin1(kUuid2));
+        QVERIFY(first && second && first != second);
+        const QPoint firstPos = first->output()->position();
+        const QPoint secondPos = second->output()->position();
+        const auto reset = qScopeGuard([&] {
+            layout->move(first->output(), firstPos);
+            layout->move(second->output(), secondPos);
+            QCoreApplication::sendPostedEvents(hardware, QEvent::MetaCall);
+        });
+        const QPoint delta(37, 53);
+        QPointF peerAtPublish;
+        QObject observer;
+        connect(first, &LogicalOutput::geometryChanged, &observer, [&] {
+            peerAtPublish = second->geometry().topLeft();
+        });
+        QSignalSpy arranged(first, &LogicalOutput::surfacesArranged);
+        layout->move(first->output(), firstPos + delta);
+        layout->move(second->output(), secondPos + delta);
+        QCoreApplication::sendPostedEvents(hardware, QEvent::MetaCall);
+        QCOMPARE(first->geometry().topLeft(), QPointF(firstPos + delta));
+        QCOMPARE(peerAtPublish, QPointF(secondPos + delta));
+        QCOMPARE(arranged.size(), 1);
+        QVERIFY(arranged.first().first().toBool());
+    }
+
 
     // DPMS is a power operation, not a topology one: switching the panel off must
     // leave the output in the layout, in the output model, as the primary output
@@ -843,6 +923,7 @@ private Q_SLOTS:
         QVERIFY2(restored->active(), "leaving copy mode must keep the output in the desktop");
         QVERIFY2(restored->output()->isEnabled(), "leaving copy mode brings the output back up awake");
         QVERIFY(layout->outputs().contains(restored->output()));
+
     }
 
     void extensionToCopyModeRemovesMirrorFromLayoutAndClampsCursor()
@@ -1026,7 +1107,8 @@ private Q_SLOTS:
             [&]() {
                 LogicalOutput *curr1 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid1));
                 LogicalOutput *curr2 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid2));
-                return curr1 && curr1->sourceHead() && curr2 == curr1 && curr1->mirrorHeads().size() == 1;
+                return curr1 && curr1->sourceHead() && curr1->mirrorHeads().isEmpty()
+                    && curr2 == source3 && curr2 != curr1 && curr2->mirrorHeads().size() == 1;
             }(),
             5s);
         QCOMPARE(outputManager->mode(), OutputManager::Mode::Copy);
@@ -1112,6 +1194,21 @@ private Q_SLOTS:
         QCOMPARE(root->primaryOutput(), outputManager->findOutputByUuid(out3Uuid));
         QCOMPARE(server->globalConfig()->primaryOutputId(), out1Id);
 
+        const QPointer<LogicalOutput> desktop = outputManager->findOutputByUuid(out3Uuid);
+        QVERIFY(desktop && desktop->basePosition());
+        const auto base = *desktop->basePosition();
+        const QRectF initial = desktop->geometry();
+        QVERIFY(!initial.isEmpty());
+        const QPointer<OutputHead> oldSource = desktop->sourceHead();
+        QSignalSpy geometry(desktop.data(), &LogicalOutput::geometryChanged);
+        QSignalSpy arranged(desktop.data(), &LogicalOutput::surfacesArranged);
+        QSignalSpy peerGeometry(out2, &LogicalOutput::geometryChanged);
+        QRectF atSwitch;
+        QObject observer;
+        connect(desktop.data(), &LogicalOutput::sourceHeadChanged, &observer, [&] {
+            atSwitch = desktop->geometry();
+        });
+
         // A. set_source from out3 to out4: runtime primary follows out4.
         const qlonglong newerSourceTime = QDateTime::currentMSecsSinceEpoch() + 10000;
         outputManager->writeOutputGroupMembership(
@@ -1129,10 +1226,39 @@ private Q_SLOTS:
         QCOMPARE(root->primaryOutput(), outputManager->findOutputByUuid(out4Uuid));
         QCOMPARE(server->globalConfig()->primaryOutputId(), out1Id);
 
+        QCoreApplication::sendPostedEvents(outputManager, QEvent::MetaCall);
+        QVERIFY(desktop && desktop->output() == wout4);
+        // The new source hosts the wallpaper and must stay behind the windows.
+        auto *sourceItem = desktop->outputItem();
+        QVERIFY(sourceItem);
+        QCOMPARE(sourceItem->parentItem(), root->parentItem());
+        const auto siblings = root->parentItem()->childItems();
+        QVERIFY(siblings.indexOf(sourceItem) < siblings.indexOf(root));
+        QCOMPARE(atSwitch, initial);
+        QCOMPARE(desktop->geometry(), initial);
+        QVERIFY(desktop->basePosition());
+        QCOMPARE(*desktop->basePosition(), base);
+        QVERIFY(geometry.isEmpty());
+        QVERIFY(arranged.isEmpty());
+
+        // The previous source now presents a different mode as a mirror.
+        WOutputStateGuard mode;
+        wlr_output_state_set_custom_mode(mode.get(), 1440, 900, 0);
+        QVERIFY(oldSource && oldSource->commitConfiguration(mode.get(), true));
+        QCoreApplication::sendPostedEvents(outputManager, QEvent::MetaCall);
+        QVERIFY(geometry.isEmpty());
+        QVERIFY(arranged.isEmpty());
+        QVERIFY(peerGeometry.isEmpty());
+
         // B. Disable current source (out4): runtime primary moves to promoted
         // source out3 (never unrelated out2), keeping config on out1Id.
         out4 = outputManager->findOutputByUuid(out4Uuid);
         QVERIFY(out4 && out4->output());
+        QVERIFY(out4->sourceHead()->setPower(false));
+        QCoreApplication::sendPostedEvents(outputManager, QEvent::MetaCall);
+        QCOMPARE(desktop->geometry(), initial);
+        QVERIFY(geometry.isEmpty());
+        QVERIFY(arranged.isEmpty());
         QVERIFY(out4->sourceHead()->disable());
         groupManager->notifyOutputAvailabilityChanged();
         QTRY_VERIFY_WITH_TIMEOUT(
@@ -1145,6 +1271,14 @@ private Q_SLOTS:
             5s);
         QCOMPARE(root->primaryOutput(), outputManager->findOutputByUuid(out3Uuid));
         QCOMPARE(server->globalConfig()->primaryOutputId(), out1Id);
+
+        QCoreApplication::sendPostedEvents(outputManager, QEvent::MetaCall);
+        QVERIFY(desktop && desktop->output() == wout3);
+        QCOMPARE(atSwitch, initial);
+        QCOMPARE(desktop->geometry().size(), QSizeF(1440, 900) / wout3->scale());
+        QCOMPARE(geometry.size(), 1);
+        QCOMPARE(arranged.size(), 1);
+        QVERIFY(arranged.first().first().toBool());
 
         // C. Re-enable out4: out4 reclaims source (newer lastSetSourceTime) and
         // runtime primary follows back to out4.
@@ -1170,7 +1304,7 @@ private Q_SLOTS:
         m_extraWOutputs.removeOne(wout4);
         wlr_output_destroy(wout4->handle());
         wout4 = nullptr;
-        QTRY_COMPARE_WITH_TIMEOUT(outputManager->outputs().size(), 3, 10s);
+        QTRY_COMPARE_WITH_TIMEOUT(outputManager->outputs().size(), 2, 10s);
         QTRY_VERIFY_WITH_TIMEOUT(
             [&]() {
                 LogicalOutput *c1 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid1));

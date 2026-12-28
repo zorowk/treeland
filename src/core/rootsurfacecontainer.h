@@ -129,6 +129,7 @@ public Q_SLOTS:
 
 Q_SIGNALS:
     void primaryOutputChanged();
+    void outputLayoutChanged();
     void cursorOutputChanged(LogicalOutput *output);
     void moveResizeFinised(SurfaceWrapper *surface);
 

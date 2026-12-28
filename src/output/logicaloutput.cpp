@@ -26,7 +26,6 @@
 #include <woutput.h>
 #include <woutputhelper.h>
 #include <woutputitem.h>
-#include <woutputlayout.h>
 #include <woutputrenderwindow.h>
 #include <woutputviewport.h>
 #include <wsurfaceitem.h>
@@ -76,32 +75,6 @@ void LogicalOutput::initializeHeadPresentation(OutputHead *head)
     if (!head)
         return;
 
-    // Triggering layout updates using a queue helps reduce window jitter.
-    // When the screen scaling factor changes, the scale of WOutput is updated first,
-    // causing the size of WOutputItem to change. However, at this point, the
-    // effectiveDevicePixelRatio of QWindow has not yet been updated.
-    // This results in the size of maximized windows being updated prematurely.
-    // Xwayland windows use the effectiveDevicePixelRatio to set the surfaceSizeRatio.
-    // By updating within a queue, it ensures that the surfaceSizeRatio used when
-    // resizing maximized Xwayland windows is accurate, avoiding multiple rapid
-    // size changes to Xwayland windows in a short period.
-    if (head->outputItem()) {
-        connect(head->outputItem(),
-                &WOutputItem::geometryChanged,
-                this,
-                &LogicalOutput::arrangeAllSurfaces);
-    }
-
-    connect(head,
-            &OutputHead::geometryApplied,
-            this,
-            &LogicalOutput::handleHeadGeometryApplied,
-            Qt::UniqueConnection);
-    connect(head,
-            &OutputHead::presentationChanged,
-            this,
-            &LogicalOutput::arrangeAllSurfaces,
-            Qt::UniqueConnection);
     head->applyPendingGeometry();
     head->applyOutputColorConfig();
 }
@@ -218,25 +191,6 @@ OutputHead *LogicalOutput::sourceHead() const
 OutputHead *LogicalOutput::head() const
 {
     return m_sourceHead;
-}
-
-void LogicalOutput::updatePositionFromLayout()
-{
-    auto *native = output();
-    if (!native)
-        return;
-
-    WOutputLayout *layout = native->layout();
-    if (!layout) {
-        return;
-    }
-
-    const auto pos = layout->position(native);
-    if (!pos) {
-        return;
-    }
-
-    head()->setItemPosition(*pos);
 }
 
 QQuickItem *LogicalOutput::debugMenuBar() const
@@ -547,6 +501,7 @@ void LogicalOutput::invalidate()
     // Report output() as gone before detaching, so the ownsOutputChanged handlers
     // cannot hand a surface back to this wrapper.
     m_invalidated = true;
+    m_geometry = {};
 
     // OutputManager::outputRemoved() only re-homes the surfaces of the current
     // workspace and only while another output is left; everything else would keep
@@ -579,8 +534,10 @@ void LogicalOutput::arrangeLayerSurfaces()
     // change is still pending; the helper answers the same for both passes.
     arrangeNonLayerSurfaces(ArrangeReason::ExclusiveZoneChanged,
                             outputGeometryChangedSinceLastArrange());
-    if (previous != m_exclusiveZone)
+    if (previous != m_exclusiveZone) {
         Q_EMIT exclusiveZoneChanged();
+        Q_EMIT validRectChanged();
+    }
 }
 
 void LogicalOutput::layoutSurface(SurfaceWrapper *surface, ArrangeReason reason)
@@ -674,7 +631,7 @@ void LogicalOutput::arrangeNonLayerSurface(SurfaceWrapper *surface,
     const bool migratingPass = reason == ArrangeReason::OutputGeometryChanged;
     // The area the restore rect was arranged for, captured before this pass records
     // the current one. It is also the only signal for "the work area really moved
-    // for this surface": outputGeometryChanged covers the output item rect, but a
+    // for this surface": outputGeometryChanged covers the desktop rect, but a
     // scale change keeps the mode and transform (so it is false) while the work
     // area shrinks, and a debug-bar/desktop change can run an arrange with an
     // unchanged area.
@@ -1131,54 +1088,64 @@ void LogicalOutput::arrangeNonLayerSurfaces(ArrangeReason reason, bool outputGeo
     }
 }
 
-void LogicalOutput::handleHeadGeometryApplied(const QSize &previousItemSize)
+bool LogicalOutput::updateGeometry(const QPoint &position)
 {
-    if (!head())
-        return;
-    const bool mappingChanged = head()->lastAppliedModePixels() != m_arrangedModePixels
-        || head()->lastAppliedTransform() != m_arrangedTransform;
-    if (mappingChanged && (!outputItem() || outputItem()->size() == previousItemSize)) {
-        m_arrangedModePixels = head()->lastAppliedModePixels();
-        m_arrangedTransform = head()->lastAppliedTransform();
+    auto *native = output();
+    if (!native || !m_sourceHead->active())
+        return false;
+
+    // A sleeping panel may no longer report a mode. Keep its desktop size,
+    // but still follow the layout origin when a neighbouring panel leaves.
+    if (!native->isEnabled()) {
+        if (m_geometry.rect.isEmpty() || m_geometry.rect.topLeft() == position)
+            return false;
+        m_geometry.rect.moveTopLeft(position);
+        return true;
     }
+
+    const QSize mode = native->size();
+    const auto transform = native->orientation();
+    const QSizeF size = OutputHead::logicalSize(mode, transform, native->scale());
+    if (size.isEmpty())
+        return false;
+
+    const QRectF next(position, size);
+    const bool changed = next != m_geometry.rect;
+    m_geometry = { next, mode, transform };
+    // A 180 degree rotation may leave the rectangle unchanged. Remember the
+    // new mapping so a later scale-only resize does not migrate restore rects.
+    if (!changed)
+        m_arrangedGeometry = m_geometry;
+    return changed;
+}
+
+void LogicalOutput::publishGeometry()
+{
+    const auto margins = m_exclusiveZone;
+    const bool resized = m_arrangedGeometry.rect.size() != m_geometry.rect.size();
+    arrangeAllSurfaces();
+    if (resized && margins == m_exclusiveZone)
+        Q_EMIT validRectChanged();
+    Q_EMIT geometryChanged();
 }
 
 bool LogicalOutput::outputGeometryChangedSinceLastArrange() const
 {
-    if (!outputItem() || !head())
-        return false;
-
-    // A mode or transform change is what moves the content into a different work
-    // area; the item geometry alone cannot tell it apart from a scale-only resize,
-    // which keeps the logical layout (and therefore every window size) and only
-    // needs a re-clamp. A layout move, on the other hand, only shows up in the item
-    // geometry. See Placement::shouldMigrateRestoreRects() for the full table.
     return Placement::shouldMigrateRestoreRects(
-        m_arrangedItemGeometry,
-        geometry(),
-        m_arrangedModePixels != head()->lastAppliedModePixels()
-            || m_arrangedTransform != head()->lastAppliedTransform());
+        m_arrangedGeometry.rect, m_geometry.rect,
+        m_arrangedGeometry.modePixels != m_geometry.modePixels
+            || m_arrangedGeometry.transform != m_geometry.transform);
 }
 
 void LogicalOutput::arrangeAllSurfaces()
 {
-    // Decided from the applied mapping and the item geometry instead of a flag
-    // consumed here: a change that ends up not resizing the item (e.g. a 180 degree
-    // flip) never queues an arrange, and a flag left pending by it would turn a
-    // later, unrelated arrange into a work-area change. Both the exclusive-zone
-    // pass and the main pass below ask the same question and get the same answer.
     const bool outputGeometryChanged = outputGeometryChangedSinceLastArrange();
 
     arrangeLayerSurfaces();
     arrangeNonLayerSurfaces(ArrangeReason::OutputGeometryChanged, outputGeometryChanged);
 
-    // Snapshot what this arrange laid the surfaces out against; the next call
-    // compares against it.
-    m_arrangedItemGeometry = geometry();
-    if (head()) {
-        m_arrangedModePixels = head()->lastAppliedModePixels();
-        m_arrangedTransform = head()->lastAppliedTransform();
-    }
+    m_arrangedGeometry = m_geometry;
+    Q_EMIT surfacesArranged(outputGeometryChanged);
 }
 
 SurfaceListModel *LogicalOutput::minimizedSurfaces() const
@@ -1195,14 +1162,12 @@ QMargins LogicalOutput::exclusiveZone() const
 
 QRectF LogicalOutput::rect() const
 {
-    auto *item = outputItem();
-    return item ? QRectF(QPointF(0, 0), item->size()) : QRectF();
+    return QRectF(QPointF(), m_geometry.rect.size());
 }
 
 QRectF LogicalOutput::geometry() const
 {
-    auto *item = outputItem();
-    return item ? QRectF(item->position(), item->size()) : QRectF();
+    return m_geometry.rect;
 }
 
 QRectF LogicalOutput::validRect() const

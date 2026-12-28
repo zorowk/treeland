@@ -81,6 +81,7 @@ public:
     LogicalOutput *logicalOutput() const;
 
     void invalidate();
+    static QSizeF logicalSize(QSize modePixels, WOutput::Transform transform, qreal scale);
     // Sync the QML item and viewport to the physical head's geometry.
     void applyGeometry(const QSize &modePixels, WOutput::Transform transform, qreal scale);
     Q_INVOKABLE void rotationOutput(WOutput::Transform transform);
@@ -101,10 +102,6 @@ public:
                         std::function<void(CommitColorResult)> resultCallback = nullptr);
     qreal preferredScaleFactor(const QSize &pixelSize) const;
 
-    qreal lastAppliedScale() const { return m_lastAppliedScale; }
-    const QSize &lastAppliedModePixels() const { return m_lastAppliedModePixels; }
-    WOutput::Transform lastAppliedTransform() const { return m_lastAppliedTransform; }
-
     QJSValue rotationOutputHandler() const;
     void setRotationOutputHandler(const QJSValue &handler);
 
@@ -117,7 +114,6 @@ Q_SIGNALS:
     void activeChanged();
     void rotationOutputHandlerChanged();
     void cancelPendingRotation();
-    void geometryApplied(const QSize &previousItemSize);
     void presentationChanged();
     void logicalOutputChanged();
 
@@ -139,9 +135,6 @@ private:
     std::unique_ptr<Backlight> m_backlight;
     qreal m_appliedBrightness = -1;
     uint32_t m_appliedColorTemperature = 0;
-    QSize m_lastAppliedModePixels;
-    WOutput::Transform m_lastAppliedTransform = WOutput::Transform::Normal;
-    qreal m_lastAppliedScale = 1.0;
     // Power commits leave the configured connector active.
     bool m_active = false;
     bool m_invalidated = false;

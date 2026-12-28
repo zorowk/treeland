@@ -1007,6 +1007,23 @@ private Q_SLOTS:
         QVERIFY(root->outputLayout()->outputs().contains(primary->output()));
         QVERIFY(!root->outputLayout()->outputs().contains(mirrorHead->output()));
 
+        const QRectF windowGeometry = w->geometry();
+        const QRectF restoreRect = w->normalGeometry();
+        const QRectF restoreArea = w->normalGeometryArea();
+        QSignalSpy arranged(primary, &LogicalOutput::surfacesArranged);
+        QSignalSpy moved(w, &SurfaceWrapper::geometryChanged);
+        QSignalSpy restored(w, &SurfaceWrapper::normalGeometryChanged);
+        mirrorHead->applyGeometry({ 1440, 900 }, WOutput::R90, 1.25);
+        QCoreApplication::sendPostedEvents(outputManager, QEvent::MetaCall);
+        QCOMPARE(w->ownsOutput(), primary);
+        QCOMPARE(w->geometry(), windowGeometry);
+        QCOMPARE(w->normalGeometry(), restoreRect);
+        QCOMPARE(w->normalGeometryArea(), restoreArea);
+        QVERIFY(arranged.isEmpty());
+        QVERIFY(moved.isEmpty());
+        QVERIFY(restored.isEmpty());
+        mirrorHead->applyPendingGeometry();
+
         // Moving the window into the mirror's former extension coordinates must clamp
         // back onto the active source output rather than staying off-screen.
         const QPointF offscreenPos = secGeo.topLeft() + QPointF(100, 100);

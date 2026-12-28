@@ -190,6 +190,9 @@ private:
     void restoreExtensionOutput(LogicalOutput *outputObject);
     QPoint toBasePosition(QPoint layoutPosition) const;
     QPoint toLayoutPosition(QPoint basePosition) const;
+    void scheduleGeometryUpdate();
+    void flushGeometryUpdate();
+    void syncDesktopGeometries();
     void applyNormalizedLayout(
         const QHash<WAYLIB_SERVER_NAMESPACE::WOutput *, QPoint> &basePositions = {});
     void scheduleOutputCommit(qsizetype index);
@@ -234,6 +237,7 @@ private:
     QList<OutputHead *> m_heads;
     QList<LogicalOutput *> m_outputs;
     QPoint m_layoutOrigin;
+    bool m_geometryUpdatePending = false;
     QPointer<OutputHead> m_primaryHead;
     QHash<QString, QPointer<LogicalOutput>> m_groupOutputs;
     QList<WAYLIB_SERVER_NAMESPACE::WOutput *> m_initialOutputs;

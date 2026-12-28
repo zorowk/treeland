@@ -200,6 +200,8 @@ OutputManager::OutputManager(RootSurfaceContainer *rootContainer,
             this, &OutputManager::finishInitialOutputScanIfReady);
     connect(m_config, &TreelandConfig::configInitializeFailed,
             this, &OutputManager::finishInitialOutputScanIfReady);
+    connect(m_rootContainer, &RootSurfaceContainer::outputLayoutChanged,
+            this, &OutputManager::scheduleGeometryUpdate);
     connect(m_rootContainer, &RootSurfaceContainer::primaryOutputChanged,
             this, &OutputManager::configurationChanged);
     connect(this, &OutputManager::modeChanged, this, &OutputManager::configurationChanged);
@@ -301,6 +303,7 @@ void OutputManager::selectSession(Session *session)
     auto placementInhibitor = std::move(m_pendingOutputConfig.placementInhibitor);
     m_pendingOutputConfig = {};
     m_session = session;
+    syncDesktopGeometries();
     placementInhibitor.reset();
 }
 
@@ -1042,6 +1045,12 @@ OutputHead *OutputManager::createHead(WOutput *output)
     auto *head = new OutputHead(output, this);
     m_heads.append(head);
     connect(head, &OutputHead::activeChanged, this, &OutputManager::configurationChanged);
+    const auto updateSourceGeometry = [this, head] {
+        if (head->isSource())
+            scheduleGeometryUpdate();
+    };
+    connect(output, &WOutput::effectiveSizeChanged, head, updateSourceGeometry);
+    connect(output, &WOutput::enabledChanged, head, updateSourceGeometry);
     // A nested backend can resize a source without a protocol transaction.
     connect(output, &WOutput::transformedSizeChanged, head, [this, head] {
         if (head->isSource() && !head->logicalOutput()->mirrorHeads().isEmpty()
@@ -1054,11 +1063,11 @@ OutputHead *OutputManager::createHead(WOutput *output)
 LogicalOutput *OutputManager::createNormalOutput(OutputHead *head)
 {
     LogicalOutput *result = LogicalOutput::create(head, this);
+    connect(result, &LogicalOutput::sourceHeadChanged, this, &OutputManager::scheduleGeometryUpdate);
     auto *platform = WaylandServer::instance()->graphicsPlatform();
     if (platform && platform->isNvidia()) {
         result->outputItem()->setProperty("forceSoftwareCursor", true);
     }
-    result->outputItem()->stackBefore(m_rootContainer);
     removeFromRootContainer(head->output());
     return result;
 }
@@ -2011,6 +2020,61 @@ void OutputManager::applyNormalizedLayout(const QHash<WOutput *, QPoint> &basePo
         if (source->position() != target)
             layout->move(source, target);
     }
+    if (!m_pendingOutputConfig.config)
+        syncDesktopGeometries();
+}
+
+void OutputManager::scheduleGeometryUpdate()
+{
+    // Coalesce native layout and mode events. Let the render window process
+    // scaleChanged and update its DPR before resizing XWayland windows.
+    if (m_geometryUpdatePending)
+        return;
+    m_geometryUpdatePending = true;
+    QMetaObject::invokeMethod(this, &OutputManager::flushGeometryUpdate, Qt::QueuedConnection);
+}
+
+void OutputManager::flushGeometryUpdate()
+{
+    if (!m_geometryUpdatePending)
+        return;
+    m_geometryUpdatePending = false;
+    if (!m_pendingOutputConfig.config)
+        syncDesktopGeometries();
+}
+
+void OutputManager::syncDesktopGeometries()
+{
+    m_geometryUpdatePending = false;
+    auto *layout = m_rootContainer ? m_rootContainer->outputLayout() : nullptr;
+    if (!layout)
+        return;
+
+    // Re-read current representatives, never a head captured before a swap.
+    // Placement can consult peer desktops, so finish the projection first.
+    ChangedOutputs changed;
+    QList<std::pair<QPointer<OutputHead>, QPoint>> positions;
+    for (auto *desktop : std::as_const(m_outputs)) {
+        auto *native = desktop->output();
+        if (!native || native->layout() != layout)
+            continue;
+        const auto position = layout->position(native);
+        if (!position)
+            continue;
+        if (desktop->updateGeometry(*position))
+            changed.append(desktop);
+        // A replacement item needs its position even for an equal-size swap.
+        if (auto *item = desktop->outputItem(); item && item->position() != *position)
+            positions.emplaceBack(desktop->sourceHead(), *position);
+    }
+    for (const auto &[head, position] : std::as_const(positions)) {
+        if (head && head->isSource())
+            head->setItemPosition(position);
+    }
+    for (const auto &desktop : std::as_const(changed)) {
+        if (desktop)
+            desktop->publishGeometry();
+    }
 }
 
 void OutputManager::setGamma(wlr_gamma_control_manager_v1_set_gamma_event *event)
@@ -2372,6 +2436,7 @@ void OutputManager::answerPendingConfiguration(bool ok)
     }
     const int layoutOutputCount = layout ? layout->outputs().size() : 0;
     applyNormalizedLayout(m_pendingOutputConfig.basePositions);
+    syncDesktopGeometries();
 
     // Only evacuate a desktop after its last enabled head has gone.
     // Even a failed batch may have disabled some heads successfully.

@@ -48,7 +48,7 @@ class LogicalOutput : public SurfaceListModel
     Q_OBJECT
     QML_ANONYMOUS
     Q_PROPERTY(QMargins exclusiveZone READ exclusiveZone NOTIFY exclusiveZoneChanged FINAL)
-    Q_PROPERTY(QRectF validRect READ validRect NOTIFY exclusiveZoneChanged FINAL)
+    Q_PROPERTY(QRectF validRect READ validRect NOTIFY validRectChanged FINAL)
     Q_PROPERTY(WOutputItem* outputItem READ outputItem NOTIFY sourceHeadChanged)
     Q_PROPERTY(SurfaceListModel* minimizedSurfaces READ minimizedSurfaces NOTIFY minimizedSurfacesChanged FINAL)
     Q_PROPERTY(WOutputViewport* screenViewport READ screenViewport NOTIFY sourceHeadChanged)
@@ -118,7 +118,6 @@ public:
     QRectF validGeometry() const;
     QRectF tileGeometry(SurfaceWrapper::TileMode mode, SurfaceWrapper *surface = nullptr) const;
     WOutputViewport *screenViewport() const;
-    void updatePositionFromLayout();
     void applyOutputColorConfig();
     QQuickItem *debugMenuBar() const;
 
@@ -148,6 +147,9 @@ public:
 Q_SIGNALS:
     void activeChanged();
     void sourceHeadChanged();
+    void geometryChanged();
+    void validRectChanged();
+    void surfacesArranged(bool migrateRestoreRects);
     void configChanged();
     void exclusiveZoneChanged();
     void minimizedSurfacesChanged();
@@ -164,6 +166,10 @@ public Q_SLOTS:
 
 private:
     void initializeHeadPresentation(OutputHead *head);
+
+    friend class OutputManager;
+    bool updateGeometry(const QPoint &position);
+    void publishGeometry();
 
     friend class SurfaceWrapper;
     friend class SessionOutput;
@@ -194,13 +200,7 @@ private:
     void handleSurfaceContainerReady();
     void arrangePopupSurface(SurfaceWrapper *surface);
     void arrangeNonLayerSurfaces(ArrangeReason reason, bool outputGeometryChanged = false);
-    // Whether the work area the surfaces' restore rects are expressed in moved
-    // since the last arrangeAllSurfaces(), i.e. whether that arrange has to migrate
-    // them instead of only re-clamping (see
-    // Placement::shouldMigrateRestoreRects()). Derived from the applied
-    // mode/transform and from the item geometry, so no change can be left pending
-    // in a flag: an arrange that never runs cannot turn a later, unrelated arrange
-    // into a work-area change.
+    // Both passes must compare against the same previous desktop mapping.
     bool outputGeometryChangedSinceLastArrange() const;
     void arrangeAllSurfaces();
     std::pair<WOutputViewport *, QQuickItem *> getOutputItemProperty();
@@ -232,7 +232,6 @@ private:
     void handleLayerShellPopup(SurfaceWrapper *surface, const QRectF &normalGeo);
     void handleRegularPopup(SurfaceWrapper *surface, const QRectF &normalGeo, WOutputItem *targetOutput);
     void clearPopupCache(SurfaceWrapper *surface);
-    void handleHeadGeometryApplied(const QSize &previousItemSize);
 
     QPointer<QQuickItem> m_debugMenuBar;
     QList<OutputHead *> m_heads;
@@ -243,16 +242,13 @@ private:
     QMargins m_exclusiveZone;
 
     QMap<SurfaceWrapper*, QPair<QPointF, QRectF>> m_positionCache;
-    // The same mapping as it was when the last arrangeAllSurfaces() laid the
-    // surfaces out, plus the item geometry that arrange saw. Together they let an
-    // arrange tell from its own inputs whether the work area the restore rects are
-    // expressed in moved (see Placement::shouldMigrateRestoreRects()), so nothing
-    // has to be "consumed" and a change cannot be left pending: a mode/transform
-    // change that ends up not resizing the item (e.g. a 180 degree flip) is taken
-    // into account by applyGeometry() itself.
-    QSize m_arrangedModePixels;
-    WOutput::Transform m_arrangedTransform = WOutput::Transform::Normal;
-    QRectF m_arrangedItemGeometry;
+    struct DesktopGeometry {
+        QRectF rect;
+        QSize modePixels;
+        WOutput::Transform transform = WOutput::Normal;
+    };
+    DesktopGeometry m_geometry;
+    DesktopGeometry m_arrangedGeometry;
     // Surfaces that already got their initial placement on this output.
     QSet<SurfaceWrapper *> m_initialPlacementDone;
 
