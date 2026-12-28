@@ -116,10 +116,11 @@ void populateOutputState(wlr_output_state *state, const WAYLIB_SERVER_NAMESPACE:
     wlr_output_state_set_adaptive_sync_enabled(state, request.adaptiveSyncEnabled);
 }
 
-void saveOutputState(wlr_output_state *state, wlr_output *native)
+WOutputState savedOutputState(wlr_output *native)
 {
-    // DPMS may have powered down an otherwise active desktop.
-    populateOutputState(state, WOutputState {
+    // Keep the display parameters even when DPMS has powered down the head.
+    // A disabled wlroots commit can only carry the power change.
+    return {
         .output = WOutput::fromHandle(native),
         .enabled = native->enabled,
         .mode = native->current_mode,
@@ -130,7 +131,22 @@ void saveOutputState(wlr_output_state *state, wlr_output *native)
         .transform = static_cast<WOutput::Transform>(native->transform),
         .scale = native->scale,
         .adaptiveSyncEnabled = native->adaptive_sync_status == WLR_OUTPUT_ADAPTIVE_SYNC_ENABLED,
-    });
+    };
+}
+
+bool restoreOutputState(OutputHead *head, WOutputState previous, bool wasActive, bool appliedEnabled)
+{
+    // Restore timing and scale on an enabled connector. Respect DPMS both
+    // before the apply and after this head committed while others were pending.
+    const bool restorePowerOff = wasActive && appliedEnabled
+        && (!previous.enabled || !head->output()->isEnabled());
+    if (restorePowerOff)
+        previous.enabled = true;
+    WOutputStateGuard state;
+    populateOutputState(state.get(), previous);
+    if (!head->commitConfiguration(state.get(), wasActive))
+        return false;
+    return !restorePowerOff || head->setPower(false);
 }
 
 bool applySavedOutputState(LogicalOutput *output,
@@ -296,25 +312,21 @@ void OutputManager::selectSession(Session *session)
 {
     ++m_sessionGeneration;
     for (auto *head : outputHeads()) {
-        auto *viewport = head ? head->screenViewport() : nullptr;
+        if (!head)
+            continue;
+        auto *viewport = head->screenViewport();
         auto *window = viewport ? viewport->outputRenderWindow() : nullptr;
         if (auto *helper = window ? window->getOutputHelper(viewport) : nullptr)
             helper->setExtraState(nullptr);
+        head->applyPendingGeometry();
     }
-    for (const auto &commit : std::as_const(m_pendingOutputConfig.commits)) {
-        if (commit.head) {
-            Q_EMIT commit.head->cancelPendingRotation();
-            commit.head->applyPendingGeometry();
-        }
-    }
-    if (m_pendingOutputConfig.config && m_pendingOutputConfig.protocol) {
-        m_pendingOutputConfig.protocol->sendResult(m_pendingOutputConfig.config, false);
-    }
-    auto placementInhibitor = std::move(m_pendingOutputConfig.placementInhibitor);
-    m_pendingOutputConfig = {};
     m_session = session;
+    if (m_pendingOutputConfig.config) {
+        // A session switch cancels the request. Restore committed heads and
+        // publish the actual state before the new session can start another.
+        answerPendingConfiguration(false);
+    }
     syncDesktopGeometries();
-    placementInhibitor.reset();
 }
 
 void OutputManager::setScale(WOutput *target, qreal scale)
@@ -570,7 +582,7 @@ void OutputManager::processOutputAdded(WOutput *output)
     }
 
     const OutputGroupMemberInfo newMember = memberInfoFor(outputConfig);
-    if (m_outputGroupManager && !m_pendingOutputConfig.config && m_inFlightOutputCommits == 0
+    if (m_outputGroupManager && !m_pendingOutputConfig.config
         && !newMember.uuid.isEmpty() && !newMember.groupName.isEmpty()
         && (singleOutputId.isEmpty() || outputId != singleOutputId)) {
         auto availableMembers = outputGroupMembers();
@@ -614,7 +626,7 @@ void OutputManager::processOutputAdded(WOutput *output)
     onScreenAdded(o, workspaceSurfaces());
 
     if (m_outputGroupManager) {
-        if (!m_pendingOutputConfig.config && m_inFlightOutputCommits == 0) {
+        if (!m_pendingOutputConfig.config) {
             m_outputGroupManager->notifyOutputAvailabilityChanged();
         } else {
             notifyOutputGroupsChanged();
@@ -1601,7 +1613,7 @@ void OutputManager::applyOutputGroups()
         m_groupsDirty = true;
         return;
     }
-    if (m_pendingOutputConfig.config || m_inFlightOutputCommits > 0) {
+    if (m_pendingOutputConfig.config) {
         m_groupsDirty = true;
         return;
     }
@@ -2097,7 +2109,7 @@ bool OutputManager::prepareOutputCommits(const QList<WOutputState> &states,
         commit.head = head;
         commit.helper = helper;
         commit.wasActive = head->active();
-        saveOutputState(commit.previous.get(), state.output->handle());
+        commit.previous = savedOutputState(state.output->handle());
         populateOutputState(commit.requested.get(), state);
         if (!wlr_output_test_state(state.output->handle(), commit.requested.get())) {
             qCWarning(lcTlOutput) << "Output configuration rejected for" << state.output->name();
@@ -2191,7 +2203,7 @@ void OutputManager::testOrApplyConfiguration(WOutputManagerV1 *protocol,
             savedBasePositions.clear();
     }
 
-    if (!onlyTest && (m_pendingOutputConfig.config || m_inFlightOutputCommits)) {
+    if (!onlyTest && m_pendingOutputConfig.config) {
         protocol->sendResult(config, false);
         return;
     }
@@ -2233,7 +2245,16 @@ void OutputManager::testOrApplyConfiguration(WOutputManagerV1 *protocol,
 
     for (qsizetype i = 0; i < states.size(); ++i) {
         const auto &state = states.at(i);
-        auto *head = commits.at(i).head.data();
+        const auto &commit = commits.at(i);
+        // A powered-down head cannot supply a frame for disable. All jobs
+        // are registered, so its state-only commit can finish synchronously.
+        // Keep the normal completion path for heads still active under DPMS.
+        if (!state.enabled && !commit.previous.enabled) {
+            if (commit.helper && m_pendingOutputConfig.config == config)
+                commit.helper->commit();
+            continue;
+        }
+        auto *head = commit.head.data();
         auto *viewport = head ? head->screenViewport() : nullptr;
         auto *renderWindow = viewport ? viewport->outputRenderWindow() : nullptr;
         if (!renderWindow)
@@ -2281,7 +2302,6 @@ void OutputManager::scheduleOutputCommit(qsizetype index)
     auto *helper = m_pendingOutputConfig.commits.at(index).helper.data();
     auto *config = m_pendingOutputConfig.config;
     const auto generation = m_sessionGeneration;
-    ++m_inFlightOutputCommits;
 
     // Unplugging a head may destroy its helper without running the queued job.
     const auto removed = connect(helper, &QObject::destroyed, this,
@@ -2304,25 +2324,28 @@ void OutputManager::handleOutputCommit(wlr_output_configuration_v1 *config,
                                        bool success,
                                        WOutputHelper::ExtraState state)
 {
-    --m_inFlightOutputCommits;
     auto &pending = m_pendingOutputConfig;
-    if (generation == m_sessionGeneration && pending.config == config && pending.owner == m_session) {
+    const bool current = pending.config && pending.config == config
+        && generation == m_sessionGeneration && pending.owner == m_session;
+    if (current && index >= 0 && index < pending.commits.size()) {
         auto &commit = pending.commits[index];
         auto *head = commit.head.data();
         commit.committed = success && state == commit.requested && head && head->output();
+        commit.applied = success && state && head && head->output();
         pending.allSuccess &= commit.committed;
-        if (commit.committed && state->enabled && !(state->committed & WLR_OUTPUT_STATE_BUFFER)) {
-            if (auto *viewport = head->screenViewport(); viewport && viewport->outputRenderWindow())
+        if (commit.committed && state->enabled
+            && !(state->committed & WLR_OUTPUT_STATE_BUFFER)) {
+            if (auto *viewport = head->screenViewport();
+                viewport && viewport->outputRenderWindow())
                 viewport->outputRenderWindow()->update(viewport);
         }
         if (--pending.pendingCommits == 0) {
-            // answerPendingConfiguration queues a fresh group reconciliation.
-            m_groupsDirty = false;
             answerPendingConfiguration(pending.allSuccess);
+            return;
         }
     }
 
-    if (!m_inFlightOutputCommits && m_groupsDirty) {
+    if (!m_pendingOutputConfig.config && m_groupsDirty) {
         m_groupsDirty = false;
         notifyOutputGroupsChanged();
     }
@@ -2333,21 +2356,34 @@ void OutputManager::restoreCommittedHeads()
     // Re-enable previous outputs before switching off newly enabled ones.
     // Keep replacements running if the backend cannot restore an old output.
     bool canDisable = true;
+    bool lostEnabledHead = false;
     for (bool enabled : { true, false }) {
+        if (!enabled && lostEnabledHead) {
+            // A disconnected head cannot be restored. Only switch off the
+            // replacements if an old desktop can still display a frame.
+            canDisable &= std::any_of(m_heads.cbegin(), m_heads.cend(), [](const auto &head) {
+                return head && head->active() && head->output() && head->output()->isEnabled();
+            });
+        }
         for (const auto &commit : std::as_const(m_pendingOutputConfig.commits)) {
             auto *head = commit.head.data();
-            if (!head || !head->output() || commit.previous->enabled != enabled)
+            if (commit.previous.enabled != enabled)
                 continue;
+            if (!head || !head->output()) {
+                lostEnabledHead |= enabled;
+                continue;
+            }
 
             Q_EMIT head->cancelPendingRotation();
-            if (commit.committed && (enabled || canDisable)) {
-                if (head->commitConfiguration(commit.previous.get(), commit.wasActive))
+            if (commit.applied && (enabled || canDisable)) {
+                if (restoreOutputState(head, commit.previous, commit.wasActive,
+                                       commit.requested->enabled))
                     continue;
                 qCWarning(lcTlOutput) << "Failed to restore output configuration for"
                                       << head->output()->name();
                 canDisable = false;
             }
-            if (commit.committed)
+            if (commit.applied)
                 head->setActive(head->output()->isEnabled());
             head->applyPendingGeometry();
         }
@@ -2389,6 +2425,11 @@ void OutputManager::answerPendingConfiguration(bool ok)
     }
     const int layoutOutputCount = layout ? layout->outputs().size() : 0;
     applyNormalizedLayout(m_pendingOutputConfig.basePositions);
+    if (!ok && m_rootContainer) {
+        const auto active = activeLayoutOutputs();
+        if (!active.isEmpty() && !active.contains(m_rootContainer->primaryOutput()))
+            setPrimaryOutput(active.first());
+    }
     syncDesktopGeometries();
 
     // Only evacuate a desktop after its last enabled head has gone.
@@ -2405,7 +2446,7 @@ void OutputManager::answerPendingConfiguration(bool ok)
             onScreenDisabled(logical, workspaceSurfaces(logical));
     }
 
-    if (ok) {
+    if (ok && !m_pendingOutputConfig.states.isEmpty()) {
         storeSingleOutputConfig();
 
         for (const WOutputState &state : std::as_const(m_pendingOutputConfig.states)) {
@@ -2456,8 +2497,9 @@ void OutputManager::answerPendingConfiguration(bool ok)
     placementInhibitor.reset();
     Q_EMIT configurationChanged();
 
-    // Even a failed apply may have disabled outputs while copy mode was already
-    // torn down; re-applying the groups keeps the reported state truthful.
+    // The notification below re-applies the groups: it covers changes requested
+    // while this apply was in flight as well as outputs disabled by a failed batch.
+    m_groupsDirty = false;
     notifyOutputGroupsChanged();
 }
 

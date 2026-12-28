@@ -36,6 +36,7 @@ Q_SIGNALS:
 
 protected:
     void activate() override;
+    void deactivate() override;
 
 private:
     OutputManager *const m_hardware = nullptr;

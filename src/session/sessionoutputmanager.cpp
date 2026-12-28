@@ -200,7 +200,7 @@ QList<WOutputState> SessionOutputManager::configuration(const QList<LogicalOutpu
 
 void SessionOutputManager::publishConfiguration()
 {
-    if (!configurationReady(m_config))
+    if (m_hardware->configurationPending() || !configurationReady(m_config))
         return;
 
     for (auto *output : m_hardware->outputs()) {

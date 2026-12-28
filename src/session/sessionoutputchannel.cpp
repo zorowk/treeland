@@ -18,6 +18,11 @@ void SessionOutputChannel::activate()
     Q_EMIT connected();
 }
 
+void SessionOutputChannel::deactivate()
+{
+    m_hardware->selectSession(nullptr);
+}
+
 void SessionOutputChannel::setScale(WAYLIB_SERVER_NAMESPACE::WOutput *output, qreal scale)
 {
     if (isActive())

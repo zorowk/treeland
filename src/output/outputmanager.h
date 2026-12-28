@@ -69,6 +69,7 @@ public:
 
     QList<LogicalOutput *> activeLayoutOutputs() const;
     QString outputLayoutId() const;
+    bool configurationPending() const { return m_pendingOutputConfig.config != nullptr; }
 
     Mode mode() const;
     // The cursor placement belongs to the startup: before the initial output scan
@@ -234,7 +235,6 @@ private:
     // A group re-apply was requested while an output-management apply was in
     // flight; it runs once the last commit job finished.
     bool m_groupsDirty = false;
-    int m_inFlightOutputCommits = 0;
     // Synchronous view of the output group membership. The generated DConfig
     // wrappers update their cached value immediately on a setter, but the
     // worker thread echoes the stored value back with a queued call that can
@@ -277,9 +277,10 @@ private:
         QPointer<OutputHead> head;
         QPointer<WAYLIB_SERVER_NAMESPACE::WOutputHelper> helper;
         WAYLIB_SERVER_NAMESPACE::WOutputHelper::ExtraState requested;
-        WAYLIB_SERVER_NAMESPACE::WOutputHelper::ExtraState previous;
+        WAYLIB_SERVER_NAMESPACE::WOutputState previous {};
         bool wasActive = false;
         bool committed = false;
+        bool applied = false;
     };
     bool prepareOutputCommits(const QList<WAYLIB_SERVER_NAMESPACE::WOutputState> &states,
                               QList<HeadCommit> &commits) const;
