@@ -344,6 +344,7 @@ void OutputManager::setScale(WOutput *target, qreal scale)
                             config = QPointer<OutputConfig>(head->config()), scale] {
         if (!self || !head || !config)
             return;
+        head->rememberMirrorPreference(false, true);
         config->setScale(scale);
         Q_EMIT self->configurationChanged();
     };
@@ -894,8 +895,11 @@ void OutputManager::backendStarted()
 
 void OutputManager::wakePoweredOffOutputs()
 {
+    bool woke = false;
     for (auto *head : outputHeads())
-        head->setPower(true);
+        woke |= head->setPower(true);
+    if (woke)
+        notifyOutputGroupsChanged();
 }
 
 void OutputManager::outputRemoved(WOutput *output)
@@ -1048,6 +1052,7 @@ OutputHead *OutputManager::createHead(WOutput *output)
     auto *head = new OutputHead(output, this);
     m_heads.append(head);
     connect(head, &OutputHead::activeChanged, this, &OutputManager::configurationChanged);
+    connect(head, &OutputHead::displayModeFailed, this, &OutputManager::displayModeFailed);
     const auto updateSourceGeometry = [this, head] {
         if (head->isSource())
             scheduleGeometryUpdate();
@@ -1370,6 +1375,15 @@ void OutputManager::restoreOutputConfig(WAYLIB_SERVER_NAMESPACE::WOutput *output
     const bool needsInitialEnable = !output->isEnabled() || !output->property("_Enabled").toBool();
     if (outputConfigHasPosition(config))
         outputObject->setBasePosition(outputConfigPosition(config));
+    // Promotion may already have restored the independent timing. Avoid
+    // queuing a second modeset when creating the standalone desktop.
+    if (!needsInitialEnable && output->size() == QSize(width, height)
+        && output->handle()->refresh == refresh && qFuzzyCompare(output->scale(), float(scale))
+        && int(output->orientation()) == transform
+        && (output->handle()->adaptive_sync_status == WLR_OUTPUT_ADAPTIVE_SYNC_ENABLED)
+            == config->adaptiveSyncEnabled())
+        return;
+
     const auto saveConfig = [config = QPointer<OutputConfig>(config), width, height,
                              refresh, transform, scale] {
         if (!config)
@@ -1775,6 +1789,19 @@ void OutputManager::retireDesktops(const DesktopPlan &plan)
 void OutputManager::syncOutputLayout(const QStringList &desiredSources,
                                      const ChangedOutputs &changed)
 {
+    // A promotion caused by unplug can occur while configuration jobs are
+    // pending. Finish restoring the source before ranking its mirrors.
+    // WOutput signals publish actual changes. Rejections are forwarded
+    // separately through displayModeFailed without retrying enable().
+    for (auto *desktop : std::as_const(m_outputs)) {
+        if (auto *source = desktop->sourceHead())
+            source->restoreIndependentMode();
+        for (auto *mirror : desktop->mirrorHeads()) {
+            if (mirror->active())
+                mirror->applyMirrorDisplayMode();
+        }
+    }
+
     // Leaving a group restores the representative's independent position.
     for (auto it = m_groupOutputs.cbegin(); it != m_groupOutputs.cend(); ++it) {
         auto *desktop = it.value().data();
@@ -2109,6 +2136,16 @@ bool OutputManager::prepareOutputCommits(const QList<WOutputState> &states,
         commit.head = head;
         commit.helper = helper;
         commit.wasActive = head->active();
+        // Compare before staging. A full request echoes the automatic timing
+        // even when the user only changed another connector.
+        if (state.enabled && head->isMirror()) {
+            auto *native = state.output->handle();
+            commit.mirrorModeChanged = state.mode ? state.mode != native->current_mode
+                : !state.customModeSize.isEmpty()
+                    && (state.customModeSize != state.output->size()
+                        || (state.customModeRefresh > 0 && state.customModeRefresh != native->refresh));
+            commit.mirrorScaleChanged = !qFuzzyCompare(state.scale, native->scale);
+        }
         commit.previous = savedOutputState(state.output->handle());
         populateOutputState(commit.requested.get(), state);
         if (!wlr_output_test_state(state.output->handle(), commit.requested.get())) {
@@ -2412,8 +2449,18 @@ void OutputManager::answerPendingConfiguration(bool ok)
         if (!head || !head->output())
             continue;
         auto *output = head->output();
-        if (ok)
+        if (ok) {
             head->setActive(commit.requested->enabled);
+            // Re-enabling a former mirror can precede its return to the group.
+            // Update any deferred restore from the successful request, even
+            // when a value matches the last automatic setting on the panel.
+            if (head->isSource() && commit.requested->enabled && !commit.previous.enabled) {
+                head->rememberMirrorPreference(commit.requested->committed & WLR_OUTPUT_STATE_MODE,
+                                               commit.requested->committed & WLR_OUTPUT_STATE_SCALE);
+            } else {
+                head->rememberMirrorPreference(commit.mirrorModeChanged, commit.mirrorScaleChanged);
+            }
+        }
         if (head->isSource() && head->active()) {
             if (layout && !layout->outputs().contains(output))
                 layout->autoAdd(output);
@@ -2449,7 +2496,9 @@ void OutputManager::answerPendingConfiguration(bool ok)
     if (ok && !m_pendingOutputConfig.states.isEmpty()) {
         storeSingleOutputConfig();
 
-        for (const WOutputState &state : std::as_const(m_pendingOutputConfig.states)) {
+        for (qsizetype i = 0; i < commits.size(); ++i) {
+            const auto &state = m_pendingOutputConfig.states.at(i);
+            const auto &commit = commits.at(i);
             auto *output = outputFor(state.output);
             if (!output || !output->output()) {
                 continue;
@@ -2467,9 +2516,8 @@ void OutputManager::answerPendingConfiguration(bool ok)
                 saveIndependentPosition(output, outputConfig);
             // A pending state may omit the mode (meaning "leave it alone");
             // never persist a zero size in that case.
-            if (state.mode
-                || (state.customModeSize.width() > 0
-                    && state.customModeSize.height() > 0)) {
+            if ((sourceHead || commit.mirrorModeChanged)
+                && (state.mode || !state.customModeSize.isEmpty())) {
                 outputConfig->setWidth(
                     state.mode ? state.mode->width : state.customModeSize.width());
                 outputConfig->setHeight(
@@ -2481,9 +2529,12 @@ void OutputManager::answerPendingConfiguration(bool ok)
                            : state.output->handle()->refresh);
                 outputConfig->setRefresh(refresh);
             }
-            outputConfig->setTransform(static_cast<int>(state.transform));
-            outputConfig->setScale(state.scale);
-            outputConfig->setAdaptiveSyncEnabled(state.adaptiveSyncEnabled);
+            if (sourceHead || state.transform != commit.previous.transform)
+                outputConfig->setTransform(static_cast<int>(state.transform));
+            if (sourceHead || commit.mirrorScaleChanged)
+                outputConfig->setScale(state.scale);
+            if (sourceHead || state.adaptiveSyncEnabled != commit.previous.adaptiveSyncEnabled)
+                outputConfig->setAdaptiveSyncEnabled(state.adaptiveSyncEnabled);
         }
     }
 

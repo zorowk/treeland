@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
 
 #include "outputhead.h"
+#include "mirrortransform.h"
 
 #include <wscopedvalue.h>
 #include <wlr_all.h>
@@ -50,7 +51,14 @@ OutputHead::OutputHead(WOutput *output, QObject *parent)
     , m_woutput(output)
     , m_active(output->isEnabled())
 {
+    connect(output, &WOutput::transformedSizeChanged, this, &OutputHead::contentGeometryChanged);
     m_config = DConfigManager::instance()->outputConfig(getOutputId(output->handle()));
+    // A head created directly as a mirror bypasses restoreOutputConfig().
+    if (configurationReady(m_config) && !m_config->transformIsDefaultValue()) {
+        const auto transform = m_config->transform();
+        if (transform >= WL_OUTPUT_TRANSFORM_NORMAL && transform <= WL_OUTPUT_TRANSFORM_270)
+            m_initialMirrorTransform = static_cast<WOutput::Transform>(transform);
+    }
     m_backlight.reset(Backlight::createForOutput(output));
     connect(output, &WOutput::modeChanged, this, [this] {
         if (m_item)
@@ -128,6 +136,8 @@ void OutputHead::createMirrorItem(OutputHead *proxy)
     if (!proxy || !engine)
         return;
     m_presentationSource = proxy;
+    m_sourceGeometryConnection = connect(proxy->output(), &WOutput::transformedSizeChanged,
+                                         this, &OutputHead::contentGeometryChanged);
     QQmlComponent delegate(engine, "Treeland", "MirrorOutput");
     QObject *obj = delegate.createWithInitialProperties(
         {
@@ -164,6 +174,7 @@ bool OutputHead::hasPresentation() const
 
 void OutputHead::resetPresentation()
 {
+    disconnect(m_sourceGeometryConnection);
     if (m_sourceViewportConnection) {
         disconnect(m_sourceViewportConnection);
         m_sourceViewportConnection = {};
@@ -192,8 +203,10 @@ void OutputHead::resetPresentation()
 
 void OutputHead::recreateSourcePresentation()
 {
+    m_initialMirrorTransform.reset();
     resetPresentation();
     createSourceItem();
+    Q_EMIT contentGeometryChanged();
     Q_EMIT presentationChanged();
 }
 
@@ -202,6 +215,7 @@ void OutputHead::recreateMirrorPresentation(OutputHead *sourceHead)
     resetPresentation();
     if (sourceHead)
         createMirrorItem(sourceHead);
+    Q_EMIT contentGeometryChanged();
     Q_EMIT presentationChanged();
 }
 
@@ -305,13 +319,28 @@ qreal OutputHead::preferredScaleFactor(const QSize &pixelSize) const
                               handle->phys_width, handle->phys_height);
 }
 
+QSize OutputHead::frameSize() const
+{
+    const auto *source = mirrorSource();
+    auto *frame = source ? source->output() : output();
+    return frame ? frame->size() : QSize(0, 0);
+}
+
+QRectF OutputHead::contentRect() const
+{
+    auto *panel = output();
+    const auto *source = mirrorSource();
+    auto *frame = source ? source->output() : panel;
+    if (!frame || !panel)
+        return {};
+    return mirrorContentRect(frame->transformedSize(), panel->transformedSize());
+}
+
 QSizeF OutputHead::logicalSize(QSize modePixels, WOutput::Transform transform, qreal scale)
 {
     if (modePixels.isEmpty() || !std::isfinite(scale) || scale <= 0)
         return {};
-    if (int(transform) % 2 != 0)
-        modePixels.transpose();
-    return QSizeF(modePixels) / scale;
+    return QSizeF(displayedPixels(modePixels, int(transform))) / scale;
 }
 
 void OutputHead::applyGeometry(const QSize &modePixels, WOutput::Transform transform, qreal scale)
@@ -533,6 +562,197 @@ void OutputHead::enable()
                            << "cached:" << cachedEnabled
                            << "was enabled:" << outputEnabled;
     }
+}
+
+namespace {
+QList<wlr_output_mode *> rankedMirrorModes(wlr_output *panel, QSize source, int refresh,
+                                           WOutput::Transform transform)
+{
+    QList<wlr_output_mode *> modes;
+    wlr_output_mode *mode = nullptr;
+    wl_list_for_each(mode, &panel->modes, link) {
+        if (mode->width > 0 && mode->height > 0)
+            modes.append(mode);
+    }
+    const auto rank = [panel, source, refresh, transform](const wlr_output_mode *candidate) {
+        const QSize size(candidate->width, candidate->height);
+        return mirrorModeRank(source, displayedPixels(size, transform), refresh,
+                              candidate->refresh, candidate == panel->current_mode,
+                              candidate->preferred);
+    };
+    std::ranges::stable_sort(modes, std::greater<>(), rank);
+    // A null candidate means the existing custom timing, never an arbitrary
+    // resolution synthesized from the source.
+    if (wl_list_empty(&panel->modes) && panel->width > 0 && panel->height > 0)
+        modes.append(nullptr);
+    return modes;
+}
+} // namespace
+
+OutputHead::DisplayMode OutputHead::currentDisplayMode() const
+{
+    auto *panel = output()->handle();
+    return { output()->size(), panel->refresh, panel->scale, panel->current_mode != nullptr };
+}
+
+OutputHead::ModeResult OutputHead::tryDisplayMode(wlr_output_mode *mode, DisplayMode target,
+                                                  WOutput::Transform transform)
+{
+    auto *panel = output()->handle();
+    if (target.size.isEmpty() || !std::isfinite(target.scale) || target.scale <= 0)
+        return ModeResult::Failed;
+
+    const bool current = panel->enabled && panel->current_mode == mode
+        && output()->size() == target.size && panel->refresh == target.refresh
+        && qFuzzyCompare(panel->scale, target.scale) && output()->orientation() == transform;
+    if (current && mode)
+        return ModeResult::Unchanged;
+
+    WOutputStateGuard state;
+    wlr_output_state_set_enabled(state.get(), true);
+    if (mode)
+        wlr_output_state_set_mode(state.get(), mode);
+    else
+        wlr_output_state_set_custom_mode(state.get(), target.size.width(), target.size.height(),
+                                         target.refresh);
+    wlr_output_state_set_scale(state.get(), target.scale);
+    if (output()->orientation() != transform)
+        wlr_output_state_set_transform(state.get(), static_cast<wl_output_transform>(transform));
+    if (!wlr_output_test_state(panel, state.get()))
+        return ModeResult::Failed;
+    if (current)
+        return ModeResult::Unchanged;
+    return commitConfiguration(state.get(), true) ? ModeResult::Changed : ModeResult::Failed;
+}
+
+void OutputHead::saveIndependentMode()
+{
+    // A connector that starts in copy mode has never had its saved
+    // independent state applied. It may not even have a current timing.
+    auto *panel = output()->handle();
+    auto independent = currentDisplayMode();
+    if (independent.size.isEmpty()) {
+        if (auto *preferred = wlr_output_preferred_mode(panel)) {
+            independent.size = QSize(preferred->width, preferred->height);
+            independent.refresh = preferred->refresh;
+            independent.fixed = true;
+            independent.scale = preferredScaleFactor(independent.size);
+        }
+    }
+    if (configurationReady(m_config)) {
+        if (!m_config->widthIsDefaultValue() && !m_config->heightIsDefaultValue()
+            && m_config->width() > 0 && m_config->height() > 0) {
+            independent.size = QSize(int(m_config->width()), int(m_config->height()));
+            independent.refresh = int(m_config->refresh());
+            independent.fixed = !wl_list_empty(&panel->modes);
+        }
+        if (!m_config->scaleIsDefaultValue() && m_config->scale() > 0)
+            independent.scale = m_config->scale();
+    }
+    if (!independent.size.isEmpty())
+        m_independentMode = independent;
+}
+
+OutputHead::ModeResult OutputHead::applyMirrorDisplayMode()
+{
+    auto *source = mirrorSource();
+    if (!source || !source->output() || !output() || m_mirrorDisplayExplicit
+        || (m_active && !output()->isEnabled()))
+        return ModeResult::Skipped;
+
+    auto *panel = output()->handle();
+    const auto pixels = source->output()->transformedSize();
+    const int refresh = source->output()->handle()->refresh;
+    if (pixels.isEmpty())
+        return ModeResult::Skipped;
+
+    const auto previous = currentDisplayMode();
+    const auto transform = m_initialMirrorTransform.value_or(output()->orientation());
+    ModeInputs inputs { source, pixels, refresh, previous, int(transform), panel->enabled, {} };
+    wlr_output_mode *candidate = nullptr;
+    wl_list_for_each(candidate, &panel->modes, link) {
+        inputs.timings.append(Timing { QSize(candidate->width, candidate->height),
+                                       candidate->refresh, candidate->preferred });
+    }
+    if (m_lastSelection == inputs)
+        return m_selectionFailed ? ModeResult::Failed : ModeResult::Unchanged;
+
+    const auto modes = rankedMirrorModes(panel, pixels, refresh, transform);
+    if (!m_independentMode && !modes.isEmpty())
+        saveIndependentMode();
+    ModeResult result = ModeResult::Failed;
+    for (auto *mode : modes) {
+        const auto size = mode ? QSize(mode->width, mode->height) : previous.size;
+        const float scale = preferredScaleFactor(size);
+        result = tryDisplayMode(mode, { size, mode ? mode->refresh : previous.refresh,
+                                        scale, mode != nullptr }, transform);
+        if (result != ModeResult::Failed)
+            break;
+    }
+    inputs.panel = currentDisplayMode();
+    inputs.enabled = panel->enabled;
+    m_lastSelection = std::move(inputs);
+    m_selectionFailed = result == ModeResult::Failed;
+    if (m_selectionFailed)
+        Q_EMIT displayModeFailed(this);
+    else {
+        m_initialMirrorTransform.reset();
+        setActive(true);
+    }
+    return result;
+}
+
+void OutputHead::rememberMirrorPreference(bool modeChanged, bool scaleChanged)
+{
+    // A disabled mirror temporarily owns an independent desktop. Its saved
+    // mode is still pending until it can be restored on an enabled head.
+    if ((!isMirror() && !m_independentMode) || (!modeChanged && !scaleChanged))
+        return;
+    m_mirrorDisplayExplicit = true;
+    if (!m_independentMode)
+        return;
+    const auto current = currentDisplayMode();
+    if (modeChanged) {
+        m_independentMode->size = current.size;
+        m_independentMode->refresh = current.refresh;
+        m_independentMode->fixed = current.fixed;
+    }
+    if (scaleChanged)
+        m_independentMode->scale = current.scale;
+}
+
+OutputHead::ModeResult OutputHead::restoreIndependentMode()
+{
+    m_lastSelection.reset();
+    m_mirrorDisplayExplicit = false;
+    if (!m_independentMode || !output() || !output()->isEnabled())
+        return ModeResult::Skipped;
+
+    auto target = *m_independentMode;
+    m_independentMode.reset();
+    // Resolve against the live list. Mode pointers may have expired since
+    // the connector joined the group.
+    wlr_output_mode *mode = nullptr;
+    if (target.fixed) {
+        auto *panel = output()->handle();
+        wlr_output_mode *candidate = nullptr;
+        wl_list_for_each(candidate, &panel->modes, link) {
+            if (QSize(candidate->width, candidate->height) != target.size)
+                continue;
+            if (!mode || qAbs(candidate->refresh - target.refresh)
+                             < qAbs(mode->refresh - target.refresh))
+                mode = candidate;
+        }
+        if (!mode) {
+            Q_EMIT displayModeFailed(this);
+            return ModeResult::Failed;
+        }
+        target.refresh = mode->refresh;
+    }
+    const auto result = tryDisplayMode(mode, target, output()->orientation());
+    if (result == ModeResult::Failed)
+        Q_EMIT displayModeFailed(this);
+    return result;
 }
 
 void OutputHead::updateOutputHardwareLayers()
@@ -785,6 +1005,7 @@ void OutputHead::invalidate()
         return;
     m_invalidated = true;
 
+    disconnect(m_sourceGeometryConnection);
     if (m_sourceViewportConnection) {
         disconnect(m_sourceViewportConnection);
         m_sourceViewportConnection = {};

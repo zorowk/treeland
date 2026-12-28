@@ -16,36 +16,10 @@ OutputItem {
 
     property OutputViewport sourceScreenViewport: targetOutputItem?.screenViewport ?? null
 
-    // Constants for fallback and precision thresholds
-    readonly property int fallbackSize: 100
-    readonly property real sizeMatchTolerance: 0.1
-    readonly property real scaleEpsilon: 0.001
+    readonly property size sourcePixelSize: outputHead?.frameSize ?? Qt.size(0, 0)
+    readonly property rect bounds: outputHead?.contentRect ?? Qt.rect(0, 0, 0, 0)
 
-    // WaylandServer property: source screen pixel size (physical size in pixels)
-    // Formula: pixelSize = effectiveSize * scale
-    // - output.size returns effectiveSize (logical size)
-    // - scale is the devicePixelRatio
-    // - pixelSize is the actual framebuffer size in pixels
-    // Fallback is used during component initialization or if source output is not ready
-    readonly property size sourcePixelSize: {
-        if (!sourceScreenViewport || !sourceScreenViewport.output) {
-            console.warn("MirrorOutput: Source viewport not ready, using fallback size");
-            return Qt.size(fallbackSize, fallbackSize);
-        }
-        const effectiveSize = sourceScreenViewport.output.size;
-        const scale = sourceScreenViewport.output.scale;
-        const rotatedSize = Qt.size(effectiveSize.width * scale, effectiveSize.height * scale);
-
-        const sourceRotation = sourceScreenViewport.rotation;
-        const isSourceRotated90or270 = (Math.abs(sourceRotation % 180) === 90);
-
-        if (isSourceRotated90or270) {
-            return Qt.size(rotatedSize.height, rotatedSize.width);
-        }
-        return rotatedSize;
-    }
-
-    devicePixelRatio: output?.scale ?? devicePixelRatio
+    devicePixelRatio: output?.scale ?? 1
 
     Rectangle {
         id: content
@@ -55,45 +29,21 @@ OutputItem {
         TextureProxy {
             id: proxy
             sourceItem: sourceScreenViewport
-            anchors.centerIn: parent
+            // The viewport texture is unrotated. Rotate it once around the
+            // center of the fitted area in the target item's logical units.
             rotation: sourceScreenViewport?.rotation ?? 0
-
-            width: sourcePixelSize.width
-            height: sourcePixelSize.height
+            readonly property int orientation: sourceScreenViewport?.output?.orientation ?? WaylandOutput.Normal
+            readonly property bool transposed: orientation === WaylandOutput.R90
+                                               || orientation === WaylandOutput.R270
+            readonly property real fittedWidth: content.width * outputItem.bounds.width
+            readonly property real fittedHeight: content.height * outputItem.bounds.height
+            width: transposed ? fittedHeight : fittedWidth
+            height: transposed ? fittedWidth : fittedHeight
+            x: content.width * outputItem.bounds.x + (fittedWidth - width) / 2
+            y: content.height * outputItem.bounds.y + (fittedHeight - height) / 2
             sourceRect: Qt.rect(0, 0, sourcePixelSize.width, sourcePixelSize.height)
-
             smooth: true
             transformOrigin: Item.Center
-
-            scale: {
-                if (!sourceScreenViewport || !sourceScreenViewport.output) {
-                    return 1.0;
-                }
-                if (!content.width || !content.height) {
-                    return 1.0;
-                }
-                // Wait for TextureProxy size to sync with source pixel size
-                if (Math.abs(width - sourcePixelSize.width) > sizeMatchTolerance ||
-                    Math.abs(height - sourcePixelSize.height) > sizeMatchTolerance) {
-                    return 1.0;
-                }
-
-                const proxyRotation = rotation;
-                const isRotated90or270 = (Math.abs(proxyRotation % 180) === 90);
-                const visualWidth = isRotated90or270 ? height : width;
-                const visualHeight = isRotated90or270 ? width : height;
-
-                if (visualWidth <= 0 || visualHeight <= 0) {
-                    return 1.0;
-                }
-
-                const scaleX = content.width / visualWidth;
-                const scaleY = content.height / visualHeight;
-                const finalScale = Math.min(scaleX, scaleY);
-
-                // Fix floating-point precision issues
-                return Math.abs(finalScale - 1.0) < scaleEpsilon ? 1.0 : finalScale;
-            }
         }
     }
 

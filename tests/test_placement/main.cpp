@@ -1,5 +1,6 @@
 // Copyright (C) 2024-2026 UnionTech Software Technology Co., Ltd.
 // SPDX-License-Identifier: Apache-2.0 OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+#include "output/mirrortransform.h"
 #include "placement/cascadesequencer.h"
 #include "placement/placement.h"
 
@@ -48,6 +49,49 @@ class TestPlacement : public QObject
     Q_OBJECT
 
 private Q_SLOTS:
+    void mirrorContentGeometry()
+    {
+        const QSize source(1920, 1080);
+        const QSize panel(1280, 1024);
+        const QRectF rect = mirrorContentRect(source, panel);
+        QCOMPARE(rect, QRectF(0, 152.0 / 1024, 1, 720.0 / 1024));
+        QCOMPARE(mirrorContentRect(source, source), QRectF(0, 0, 1, 1));
+        QVERIFY(mirrorContentRect({}, panel).isEmpty());
+        QVERIFY(mirrorContentRect(source, { 0, 1024 }).isEmpty());
+        QCOMPARE(displayedPixels(source, 2), source);
+        QCOMPARE(mirrorContentRect(displayedPixels(source, 1), displayedPixels(panel, 3)),
+                 QRectF(rect.y(), rect.x(), rect.height(), rect.width()));
+
+        // Work in pixels until projection onto the fractional-DPR target.
+        const QSizeF logical = QSizeF(panel) / 1.25;
+        QCOMPARE(logical.height() * rect.y(), 121.6);
+        QCOMPARE(logical.height() * rect.height(), 576.0);
+        const QSize odd(1365, 767);
+        QCOMPARE(mirrorContentRect(odd, odd), QRectF(0, 0, 1, 1));
+    }
+
+    void mirrorPrefersDetailedImageOverExactAspectRatio()
+    {
+        const QSize source(2160, 1440);
+        QVERIFY(mirrorModeRank(source, { 1920, 1080 }, 60001, 60000, false, true)
+                > mirrorModeRank(source, { 720, 480 }, 60001, 60000, true, false));
+    }
+
+    void mirrorModeOrder()
+    {
+        const auto rank = [](QSize panel, int refresh, bool current, bool preferred) {
+            return mirrorModeRank({ 1920, 1080 }, panel, 60000, refresh, current, preferred);
+        };
+        const QSize wide(2560, 1440);
+        QVERIFY(rank(wide, 50000, false, false) > rank({ 2560, 1600 }, 60000, true, true));
+        QVERIFY(rank(wide, 50000, false, false) > rank({ 1920, 1080 }, 60000, true, true));
+        QVERIFY(rank(wide, 59940, false, false) > rank(wide, 75000, true, true));
+        QVERIFY(rank(wide, 60000, true, false) > rank(wide, 60000, false, true));
+        QVERIFY(rank(wide, 60000, false, true) > rank(wide, 60000, false, false));
+        QVERIFY(rank(displayedPixels({ 1440, 2560 }, 1), 60000, false, false)
+                == rank(wide, 60000, false, false));
+    }
+
     void centeredFits();
     void centeredShrinks();
     void underCursor();

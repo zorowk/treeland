@@ -11,6 +11,7 @@
 #include <QJSValue>
 #include <QPointer>
 #include <memory>
+#include <optional>
 #include <functional>
 #include <utility>
 
@@ -22,6 +23,7 @@ Q_MOC_INCLUDE("output/logicaloutput.h")
 
 struct wlr_output;
 struct wlr_output_state;
+struct wlr_output_mode;
 
 WAYLIB_SERVER_BEGIN_NAMESPACE
 class WOutput;
@@ -44,6 +46,8 @@ class QQuickItem;
 class OutputHead : public QObject
 {
     Q_OBJECT
+    Q_PROPERTY(QSize frameSize READ frameSize NOTIFY contentGeometryChanged FINAL)
+    Q_PROPERTY(QRectF contentRect READ contentRect NOTIFY contentGeometryChanged FINAL)
     Q_PROPERTY(QJSValue rotationOutputHandler READ rotationOutputHandler
                    WRITE setRotationOutputHandler NOTIFY rotationOutputHandlerChanged)
     Q_PROPERTY(LogicalOutput *logicalOutput READ logicalOutput NOTIFY logicalOutputChanged FINAL)
@@ -80,6 +84,12 @@ public:
     OutputHead *mirrorSource() const;
     LogicalOutput *logicalOutput() const;
 
+    enum class ModeResult { Skipped, Unchanged, Changed, Failed };
+    ModeResult applyMirrorDisplayMode();
+    void rememberMirrorPreference(bool modeChanged, bool scaleChanged);
+    ModeResult restoreIndependentMode();
+    QSize frameSize() const;
+    QRectF contentRect() const;
     void invalidate();
     static QSizeF logicalSize(QSize modePixels, WOutput::Transform transform, qreal scale);
     // Sync the QML item and viewport to the physical head's geometry.
@@ -114,10 +124,44 @@ Q_SIGNALS:
     void activeChanged();
     void rotationOutputHandlerChanged();
     void cancelPendingRotation();
+    void displayModeFailed(OutputHead *head);
+    void contentGeometryChanged();
     void presentationChanged();
     void logicalOutputChanged();
 
 private:
+    struct DisplayMode {
+        QSize size;
+        int refresh;
+        float scale;
+        bool fixed;
+        bool operator==(const DisplayMode &) const = default;
+    };
+    struct Timing {
+        QSize size;
+        int refresh;
+        bool preferred;
+        bool operator==(const Timing &) const = default;
+    };
+    struct ModeInputs {
+        QPointer<OutputHead> source;
+        QSize sourcePixels;
+        int refresh;
+        DisplayMode panel;
+        int transform;
+        bool enabled;
+        QList<Timing> timings;
+        bool operator==(const ModeInputs &) const = default;
+    };
+    DisplayMode currentDisplayMode() const;
+    void saveIndependentMode();
+    ModeResult tryDisplayMode(wlr_output_mode *mode, DisplayMode target, WOutput::Transform transform);
+    std::optional<WOutput::Transform> m_initialMirrorTransform;
+    std::optional<DisplayMode> m_independentMode;
+    std::optional<ModeInputs> m_lastSelection;
+    bool m_selectionFailed = false;
+    bool m_mirrorDisplayExplicit = false;
+
     void createSourceItem();
     void createMirrorItem(OutputHead *proxy);
     std::pair<WOutputViewport *, QQuickItem *> outputItemProperties() const;
@@ -130,6 +174,7 @@ private:
     WOutputViewport *m_outputViewport = nullptr;
     OutputConfig *m_config = nullptr;
     QList<WOutputLayer *> m_hardwareLayersOfSourceOutput;
+    QMetaObject::Connection m_sourceGeometryConnection;
     QMetaObject::Connection m_sourceViewportConnection;
     QJSValue m_rotationOutputHandler;
     std::unique_ptr<Backlight> m_backlight;

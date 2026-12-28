@@ -3,6 +3,7 @@
 
 #include <wscopedvalue.h>
 #include "output/logicaloutput.h"
+#include "output/outputmanager.h"
 #include "desktop/desktopenvironment.h"
 #include "session/sessionoutputmanager.h"
 
@@ -121,7 +122,7 @@ void LogicalOutput::attachHead(OutputHead *head, bool asSource)
     if (m_sourceHead && head != m_sourceHead) {
         head->recreateMirrorPresentation(m_sourceHead);
         initializeHeadPresentation(head);
-        head->enable();
+        head->applyMirrorDisplayMode();
     }
 }
 
@@ -153,11 +154,15 @@ void LogicalOutput::prepareHeads(OutputHead *source, const QList<OutputHead *> &
     // from another desktop can only be attached after all transfers detach.
     const bool promote = source && source->logicalOutput() == this
         && (m_sourceHead != source || !source->hasPresentation());
+    const bool selectModes = promote
+        && !WaylandServer::instance()->outputHardware()->configurationPending();
     if (promote) {
         if (m_sourceHead)
             disconnect(m_sourceHead, &OutputHead::activeChanged, this, &LogicalOutput::activeChanged);
         m_sourceHead = source;
         connect(source, &OutputHead::activeChanged, this, &LogicalOutput::activeChanged);
+        if (selectModes)
+            source->restoreIndependentMode();
         source->recreateSourcePresentation();
         initializeHeadPresentation(source);
         Q_EMIT sourceHeadChanged();
@@ -172,6 +177,8 @@ void LogicalOutput::prepareHeads(OutputHead *source, const QList<OutputHead *> &
         } else if (promote && head != source) {
             head->recreateMirrorPresentation(source);
             initializeHeadPresentation(head);
+            if (selectModes && head->active())
+                head->applyMirrorDisplayMode();
         }
     }
 }

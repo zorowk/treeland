@@ -963,6 +963,36 @@ static int set_source_sequence_dissolve_verify(struct test_ctx *ctx)
     return ctx->queued.removed_count == 1;
 }
 
+static int apply_panel_mode(struct test_ctx *ctx, struct head_slot *slot,
+                            int width, int height, double scale)
+{
+    struct zwlr_output_configuration_v1 *configuration =
+        zwlr_output_manager_v1_create_configuration(ctx->wlrManager, ctx->wlrSerial);
+    if (!configuration)
+        return 0;
+    zwlr_output_configuration_v1_add_listener(configuration, &configuration_listener, ctx);
+
+    struct zwlr_output_configuration_head_v1 *configHead =
+        zwlr_output_configuration_v1_enable_head(configuration, slot->head);
+    if (!configHead) {
+        zwlr_output_configuration_v1_destroy(configuration);
+        return 0;
+    }
+
+    zwlr_output_configuration_head_v1_set_custom_mode(configHead, width, height, 0);
+    zwlr_output_configuration_head_v1_set_position(configHead, 40, 60);
+    zwlr_output_configuration_head_v1_set_transform(configHead, WL_OUTPUT_TRANSFORM_NORMAL);
+    zwlr_output_configuration_head_v1_set_scale(configHead, wl_fixed_from_double(scale));
+    zwlr_output_configuration_head_v1_set_adaptive_sync(
+        configHead, ZWLR_OUTPUT_HEAD_V1_ADAPTIVE_SYNC_STATE_DISABLED);
+
+    ctx->configurationSucceeded = 0;
+    ctx->configurationFailed = 0;
+    ctx->configuration = configuration;
+    zwlr_output_configuration_v1_apply(configuration);
+    return 1;
+}
+
 // A mirror-only position request must leave the shared desktop and the
 // connector's independent extension position untouched.
 static int run_output_management_apply(struct test_ctx *ctx)
@@ -982,31 +1012,7 @@ static int run_output_management_apply(struct test_ctx *ctx)
     ctx->mirror_saved_y = ctx->server.saved_y[mirror];
     ctx->mirror_has_position = ctx->server.has_position[mirror];
 
-    struct zwlr_output_configuration_v1 *configuration =
-        zwlr_output_manager_v1_create_configuration(ctx->wlrManager, ctx->wlrSerial);
-    if (!configuration)
-        return 0;
-    zwlr_output_configuration_v1_add_listener(configuration, &configuration_listener, ctx);
-
-    struct zwlr_output_configuration_head_v1 *configHead =
-        zwlr_output_configuration_v1_enable_head(configuration, slot->head);
-    if (!configHead) {
-        zwlr_output_configuration_v1_destroy(configuration);
-        return 0;
-    }
-
-    // Headless outputs have no advertised fixed mode; use the custom mode the
-    // compositor already runs them with and only move the head.
-    zwlr_output_configuration_head_v1_set_custom_mode(configHead, 1920, 1080, 0);
-    zwlr_output_configuration_head_v1_set_position(configHead, 40, 60);
-    zwlr_output_configuration_head_v1_set_transform(configHead, WL_OUTPUT_TRANSFORM_NORMAL);
-    zwlr_output_configuration_head_v1_set_scale(configHead, wl_fixed_from_int(1));
-    zwlr_output_configuration_head_v1_set_adaptive_sync(
-        configHead, ZWLR_OUTPUT_HEAD_V1_ADAPTIVE_SYNC_STATE_DISABLED);
-
-    ctx->configuration = configuration;
-    zwlr_output_configuration_v1_apply(configuration);
-    return 1;
+    return apply_panel_mode(ctx, slot, 1920, 1080, 1);
 }
 
 static int output_management_apply_verify(struct test_ctx *ctx)
@@ -1132,6 +1138,35 @@ static int output_management_disable_mirror_verify(struct test_ctx *ctx)
     return 0;
 }
 
+static int run_reenable_mirror(struct test_ctx *ctx)
+{
+    struct head_slot *slot = head_for_uuid(ctx, ctx->uuid[1]);
+    return slot && !slot->enabled && apply_panel_mode(ctx, slot, 1600, 900, 1.25);
+}
+
+static int has_new_panel_mode(const struct output_group_server_state *state, int index)
+{
+    return index >= 0 && state->is_enabled[index] && state->width[index] == 1600
+        && state->height[index] == 900 && state->scale[index] == 1.25;
+}
+
+static int reenable_mirror_verify(struct test_ctx *ctx)
+{
+    // The enable commits synchronously. Group reconciliation follows it.
+    zwlr_output_configuration_v1_destroy(ctx->configuration);
+    ctx->configuration = NULL;
+    if (ctx->configurationSucceeded != 1 || ctx->configurationFailed)
+        return 0;
+    for (int i = 0; i < 10; ++i) {
+        if (wl_display_roundtrip(ctx->connection.display) < 0 || !read_server_state(ctx))
+            return 0;
+        const int index = find_output(&ctx->server, ctx->uuid[1]);
+        if (index >= 0 && ctx->server.is_copy[index] && ctx->first.mirror_count == 1)
+            return has_new_panel_mode(&ctx->server, index);
+    }
+    return 0;
+}
+
 static int run_dissolve_first(struct test_ctx *ctx)
 {
     treeland_output_group_v1_dissolve(ctx->first.obj);
@@ -1147,6 +1182,7 @@ static int dissolve_first_verify(struct test_ctx *ctx)
     return ctx->first.removed_count == 1 && ctx->group_removed_count == 3
         && strcmp(ctx->removed_name, ctx->first.name) == 0
         && ctx->server.group_count == 0
+        && has_new_panel_mode(&ctx->server, firstMirror)
         && ctx->server.is_source[firstSource] && ctx->server.is_source[firstMirror];
 }
 
@@ -1172,6 +1208,7 @@ static const struct test_case cases[] = {
       output_management_apply_verify },
     { "group.output_management.disable_mirror", run_output_management_disable_mirror,
       output_management_disable_mirror_verify },
+    { "group.output_management.reenable_mirror", run_reenable_mirror, reenable_mirror_verify },
     { "group.dissolve.first", run_dissolve_first, dissolve_first_verify },
     { "group.commit.set_source_sequence", run_set_source_sequence, set_source_sequence_verify },
     { "group.commit.set_source_sequence.dissolve", run_set_source_sequence_dissolve, set_source_sequence_dissolve_verify },

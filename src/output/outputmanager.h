@@ -22,6 +22,8 @@
 #include <memory>
 #include <optional>
 
+Q_MOC_INCLUDE("output/outputhead.h")
+
 class LogicalOutput;
 class OutputHead;
 class OutputConfig;
@@ -112,6 +114,7 @@ Q_SIGNALS:
     void modeChanged();
     void outputsChanged();
     void configurationChanged();
+    void displayModeFailed(OutputHead *head);
 
 private Q_SLOTS:
     void continueOutputAdded();
@@ -278,6 +281,8 @@ private:
         QPointer<WAYLIB_SERVER_NAMESPACE::WOutputHelper> helper;
         WAYLIB_SERVER_NAMESPACE::WOutputHelper::ExtraState requested;
         WAYLIB_SERVER_NAMESPACE::WOutputState previous {};
+        bool mirrorModeChanged = false;
+        bool mirrorScaleChanged = false;
         bool wasActive = false;
         bool committed = false;
         bool applied = false;

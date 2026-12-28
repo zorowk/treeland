@@ -38,6 +38,9 @@ struct output_group_server_state {
     int output_count;
     int group_count;
     int is_enabled[OUTPUT_GROUP_TEST_MAX_OUTPUTS];
+    int width[OUTPUT_GROUP_TEST_MAX_OUTPUTS];
+    int height[OUTPUT_GROUP_TEST_MAX_OUTPUTS];
+    float scale[OUTPUT_GROUP_TEST_MAX_OUTPUTS];
     int is_source[OUTPUT_GROUP_TEST_MAX_OUTPUTS];
     int is_copy[OUTPUT_GROUP_TEST_MAX_OUTPUTS];
     int proxy_index[OUTPUT_GROUP_TEST_MAX_OUTPUTS];

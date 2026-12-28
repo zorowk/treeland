@@ -29,6 +29,7 @@
 #include <woutput.h>
 #include <woutputitem.h>
 #include <woutputlayout.h>
+#include <woutputrenderwindow.h>
 #include <wscopedvalue.h>
 #include <wlr_all.h>
 
@@ -227,6 +228,27 @@ private Q_SLOTS:
                                      && outputManager->outputs().size() == 1
                                      && outputManager->outputs().first()->heads().size() == 2,
                                  20s);
+
+        // The persisted mirror starts rotated even without a saved timing.
+        auto *mirror = outputManager->outputHeadByUuid(QString::fromLatin1(kUuid2));
+        QVERIFY(mirror && mirror->isMirror() && mirror->outputItem() && mirror->screenViewport());
+        auto *panel = mirror->output();
+        QCOMPARE(panel->orientation(), WOutput::R90);
+        QCOMPARE(panel->transformedSize(), panel->size().transposed());
+        QCOMPARE(mirror->screenViewport()->rotation(), 90.0);
+        QCOMPARE(mirror->outputItem()->size(), QSizeF(panel->size().transposed()) / panel->scale());
+        QVERIFY(mirror->contentRect().y() > 0);
+
+        // Later tests use landscape panels. A live rotation must supersede
+        // the startup transform even before the persisted setting changes.
+        WOutputStateGuard normal;
+        wlr_output_state_set_transform(normal.get(), WL_OUTPUT_TRANSFORM_NORMAL);
+        QVERIFY(mirror->commitConfiguration(normal.get(), true));
+        QCOMPARE(mirror->applyMirrorDisplayMode(), OutputHead::ModeResult::Unchanged);
+        QCOMPARE(panel->orientation(), WOutput::Normal);
+        QCOMPARE(mirror->screenViewport()->rotation(), 0.0);
+        mirror->config()->setTransform(WL_OUTPUT_TRANSFORM_NORMAL);
+        flushConfig(mirror->config());
     }
 
     void init()
@@ -346,6 +368,11 @@ private Q_SLOTS:
         QVERIFY(mirrorHead->commitConfiguration(mirror.get(), true));
         QCoreApplication::sendPostedEvents(outputManager, QEvent::MetaCall);
         QCOMPARE(mirrorHead->outputItem()->size(), QSizeF(819.2, 1024));
+        QCOMPARE(mirrorHead->frameSize(), sourceHead->output()->size());
+        QCOMPARE(mirrorHead->outputItem()->property("sourcePixelSize").toSize(),
+                 mirrorHead->frameSize());
+        QCOMPARE(mirrorHead->outputItem()->property("bounds").toRectF(), mirrorHead->contentRect());
+        QCOMPARE(sourceHead->contentRect(), QRectF(0, 0, 1, 1));
         QVERIFY(mirrorHead->commitConfiguration(previous.get(), true));
         QCoreApplication::sendPostedEvents(outputManager, QEvent::MetaCall);
         QCOMPARE(out1->geometry(), desktop);
@@ -406,6 +433,100 @@ private Q_SLOTS:
         QVERIFY(outputManager->findOutputByUuid(storedUuid));
     }
 
+    void mirrorModeFailureKeepsCurrentPicture()
+    {
+        auto *server = WaylandServer::instance();
+        auto *hardware = server->outputHardware();
+        auto *groups = find_server_interface<OutputGroupManagerInterfaceV1>(server);
+        QVERIFY(groups);
+        const QString source = QString::fromLatin1(kUuid1);
+        const QString member = QString::fromLatin1(kUuid2);
+        QVERIFY(!groups->createGroup(source, { member }).isEmpty());
+        auto *mirror = hardware->outputHeadByUuid(member);
+        QVERIFY(mirror && mirror->isMirror());
+        auto *native = mirror->output()->handle();
+        QVERIFY(native->enabled && wl_list_empty(&native->modes));
+        const auto sequence = native->commit_seq;
+        QSignalSpy failed(hardware, &OutputManager::displayModeFailed);
+        {
+            // An advertised list with no usable timing must not be treated
+            // as a custom-mode backend or followed by an unconditional enable.
+            wlr_output_mode invalid {};
+            wl_list_insert(&native->modes, &invalid.link);
+            const auto unlinkMode = qScopeGuard([&invalid] { wl_list_remove(&invalid.link); });
+            QCOMPARE(mirror->applyMirrorDisplayMode(), OutputHead::ModeResult::Failed);
+            QCOMPARE(mirror->applyMirrorDisplayMode(), OutputHead::ModeResult::Failed);
+            QCOMPARE(failed.size(), 1);
+            QVERIFY(mirror->active() && native->enabled);
+            QCOMPARE(native->commit_seq, sequence);
+        }
+        QCOMPARE(mirror->applyMirrorDisplayMode(), OutputHead::ModeResult::Unchanged);
+        QCOMPARE(native->commit_seq, sequence);
+        QVERIFY(mirror->setPower(false));
+        QCOMPARE(mirror->applyMirrorDisplayMode(), OutputHead::ModeResult::Skipped);
+        QVERIFY(mirror->active() && !native->enabled);
+        QVERIFY(mirror->setPower(true));
+    }
+
+    void mirrorScaleSurvivesSourceChange()
+    {
+        auto *server = WaylandServer::instance();
+        auto *hardware = server->outputHardware();
+        auto *groups = find_server_interface<OutputGroupManagerInterfaceV1>(server);
+        QVERIFY(groups);
+        const QString first = QString::fromLatin1(kUuid1);
+        const QString second = QString::fromLatin1(kUuid2);
+        const QString member = QStringLiteral("66666666-6666-6666-6666-666666666666");
+        auto *cfg = DConfigManager::instance()->outputConfig(QStringLiteral("MirrorScaleSN-S"));
+        QVERIFY(waitForConfigReady(cfg));
+        cfg->setUuid(member);
+        cfg->setWidth(1280);
+        cfg->setHeight(1024);
+        cfg->setRefresh(60000);
+        cfg->setScale(1.5);
+        flushConfig(cfg);
+        auto *panel = addHeadlessOutputWithIdentity("MirrorScale", "SN-S", 1280, 1024);
+        QVERIFY(panel);
+        QTRY_COMPARE_WITH_TIMEOUT(panel->scale(), 1.5f, 5s);
+        const QString name = groups->createGroup(first, { second, member });
+        QVERIFY(!name.isEmpty());
+        auto *mirror = hardware->outputHeadByUuid(member);
+        QVERIFY(mirror && mirror->isMirror());
+        QCOMPARE(panel->scale(), float(mirror->preferredScaleFactor(panel->size())));
+        QCOMPARE(cfg->scale(), 1.5);
+        const auto seq = panel->handle()->commit_seq;
+        QCOMPARE(mirror->applyMirrorDisplayMode(), OutputHead::ModeResult::Unchanged);
+        QCOMPARE(panel->handle()->commit_seq, seq);
+
+        // Auto selection must be reversible even before an explicit change.
+        hardware->writeOutputGroupMembership(member, name, 1,
+                                              QDateTime::currentMSecsSinceEpoch() + 10000);
+        groups->notifyOutputAvailabilityChanged();
+        QVERIFY(mirror->isSource());
+        QCOMPARE(panel->scale(), 1.5f);
+        hardware->writeOutputGroupMembership(first, name, 1,
+                                              QDateTime::currentMSecsSinceEpoch() + 20000);
+        groups->notifyOutputAvailabilityChanged();
+        QVERIFY(mirror->isMirror());
+        QCOMPARE(panel->scale(), float(mirror->preferredScaleFactor(panel->size())));
+
+        server->setOutputScale(panel, 1.25);
+        server->window()->render(mirror->screenViewport(), true);
+        QCOMPARE(panel->scale(), 1.25f);
+        QCOMPARE(cfg->scale(), 1.25);
+        hardware->writeOutputGroupMembership(second, name, 1,
+                                              QDateTime::currentMSecsSinceEpoch() + 100000);
+        groups->notifyOutputAvailabilityChanged();
+        QCOMPARE(mirror->mirrorSource(), hardware->outputHeadByUuid(second));
+        QCOMPARE(mirror->applyMirrorDisplayMode(), OutputHead::ModeResult::Skipped);
+        QCOMPARE(panel->scale(), 1.25f);
+        QVERIFY(groups->dissolveGroup(name));
+        QTRY_VERIFY_WITH_TIMEOUT(mirror->isSource(), 5s);
+        QCOMPARE(mirror->contentRect(), QRectF(0, 0, 1, 1));
+        QCOMPARE(panel->scale(), 1.25f);
+        QCOMPARE(panel->size(), QSize(1280, 1024));
+    }
+
     void hotplugMirrorMemberCreatesMirrorDirectly()
     {
         auto *server = WaylandServer::instance();
@@ -432,6 +553,8 @@ private Q_SLOTS:
         cfg->setGroupName(groupName);
         cfg->setJoinTime(2000);
         cfg->setLastSetSourceTime(0);
+        cfg->setTransform(WL_OUTPUT_TRANSFORM_270);
+        flushConfig(cfg);
 
         LogicalOutput *out1 = outputManager->findOutputByUuid(QString::fromLatin1(kUuid1));
         QVERIFY(out1);
@@ -453,6 +576,9 @@ private Q_SLOTS:
         }
         QVERIFY(mirrorHead);
         QVERIFY(mirrorHead->mirrorSource() == out1->sourceHead());
+        QCOMPARE(wout->orientation(), WOutput::R270);
+        QVERIFY(mirrorHead->screenViewport());
+        QCOMPARE(mirrorHead->screenViewport()->rotation(), -90.0);
         QVERIFY(root->outputLayout());
         QVERIFY(!root->outputLayout()->outputs().contains(wout));
         QCOMPARE(outputManager->outputs().size(), beforeOutputs);
@@ -1278,7 +1404,12 @@ private Q_SLOTS:
         // The previous source now presents a different mode as a mirror.
         WOutputStateGuard mode;
         wlr_output_state_set_custom_mode(mode.get(), 1440, 900, 0);
-        QVERIFY(oldSource && oldSource->commitConfiguration(mode.get(), true));
+        QVERIFY(oldSource && oldSource->isMirror());
+        QVERIFY(oldSource->commitConfiguration(mode.get(), true));
+        // This direct commit bypasses the configuration transaction that
+        // records an explicit mirror timing for the next promotion.
+        oldSource->rememberMirrorPreference(true, false);
+        QCOMPARE(wout3->size(), QSize(1440, 900));
         QCoreApplication::sendPostedEvents(outputManager, QEvent::MetaCall);
         QVERIFY(geometry.isEmpty());
         QVERIFY(arranged.isEmpty());
@@ -1803,7 +1934,9 @@ int main(int argc, char *argv[])
         cfg2->setGroupName(QString::fromLatin1(kStartupGroupName));
         cfg2->setJoinTime(1500);
         cfg2->setLastSetSourceTime(0);
+        cfg2->setTransform(WL_OUTPUT_TRANSFORM_90);
     }
+    flushConfig(cfg2);
 
     Treeland::Treeland treeland;
 

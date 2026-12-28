@@ -226,6 +226,7 @@ qt_add_qml_module(libtreeland
         modules/resource/treelanddebugsocket.h
         output/logicaloutput.cpp
         output/logicaloutput.h
+        output/mirrortransform.h
         output/outputhead.cpp
         output/outputhead.h
         output/backlight.h
