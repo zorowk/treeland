@@ -4,6 +4,7 @@
 #pragma once
 
 #include <QRectF>
+#include <QTransform>
 #include <tuple>
 
 inline QSize displayedPixels(QSize frame, int quarterTurns)
@@ -21,6 +22,24 @@ inline QRectF mirrorContentRect(QSize source, QSize panel)
     const qreal w = fitted.width() / panel.width();
     const qreal h = fitted.height() / panel.height();
     return { (1 - w) / 2, (1 - h) / 2, w, h };
+}
+
+// wlroots delivers coordinates rotated for the mapped layout output.
+// Convert to the physical panel's orientation before removing the bars.
+inline QTransform mirrorInputTransform(const QRectF &content, int panelTurns, int sourceTurns)
+{
+    if (content.isEmpty() || panelTurns < 0 || panelTurns > 3 || sourceTurns < 0 || sourceTurns > 3)
+        return {};
+
+    QTransform transform;
+    transform.scale(1 / content.width(), 1 / content.height());
+    transform.translate(-content.x(), -content.y());
+    if (panelTurns != sourceTurns) {
+        transform.translate(0.5, 0.5);
+        transform.rotate(90 * (panelTurns - sourceTurns));
+        transform.translate(-0.5, -0.5);
+    }
+    return transform;
 }
 
 inline auto mirrorModeRank(QSize source, QSize panel, int sourceRefresh, int refresh,

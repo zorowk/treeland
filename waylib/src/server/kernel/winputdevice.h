@@ -8,6 +8,7 @@
 #include <QObject>
 #include <QMap>
 #include <QMutex>
+#include <QTransform>
 
 QT_BEGIN_NAMESPACE
 class QInputDevice;
@@ -88,6 +89,9 @@ public:
     QString devicePath() const;
 
     bool isVirtual() const;
+
+    void setAbsoluteTransform(const QTransform &transform);
+    QPointF mapAbsolute(const QPointF &point) const;
 
     LibinputPointerType libinputPointerType() const;
 private:

@@ -95,6 +95,7 @@ public:
 
     W_DECLARE_PUBLIC(WInputDevice)
 
+    QTransform absoluteTransform;
     QPointer<QInputDevice> qtDevice;
     QPointer<QObject> hoverTarget;
     WSeat *seat = nullptr;
@@ -242,6 +243,19 @@ QString WInputDevice::devicePath() const
         return procPhysPath;
     }
     return QString();
+}
+
+void WInputDevice::setAbsoluteTransform(const QTransform &transform)
+{
+    W_D(WInputDevice);
+    d->absoluteTransform = transform;
+}
+
+QPointF WInputDevice::mapAbsolute(const QPointF &point) const
+{
+    W_DC(WInputDevice);
+    // Preserve out-of-frame coordinates until the cursor applies its bounds.
+    return d->absoluteTransform.map(point);
 }
 
 bool WInputDevice::isVirtual() const

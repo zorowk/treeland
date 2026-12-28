@@ -45,6 +45,7 @@ struct wlr_output_power_v1_set_mode_event;
 WAYLIB_SERVER_BEGIN_NAMESPACE
 class WOutput;
 class WBackend;
+class WInputDevice;
 class WListenerOwner;
 class WOutputRenderWindow;
 class WOutputViewport;
@@ -78,6 +79,8 @@ public:
     // finishes the primary output is only the first one reported, not the
     // configured one.
     bool initialOutputScanFinished() const { return m_initialOutputScanFinished; }
+    void bindInputDevice(WAYLIB_SERVER_NAMESPACE::WInputDevice *device,
+                         WAYLIB_SERVER_NAMESPACE::WOutput *suggestedOutput = nullptr);
     void setBackend(WAYLIB_SERVER_NAMESPACE::WBackend *backend);
     void setOutputGroupInterface(OutputGroupManagerInterfaceV1 *interface);
     void setGammaControlManager(wlr_gamma_control_manager_v1 *manager);
@@ -168,6 +171,9 @@ private:
                           const ChangedOutputs &changed);
     void restorePrimaryOutput(const QStringList &desiredSources);
     void notifyOutputGroupsChanged();
+    void refreshInputMappings();
+    void applyInputMapping(WAYLIB_SERVER_NAMESPACE::WInputDevice *device,
+                           WAYLIB_SERVER_NAMESPACE::WOutput *suggestedOutput) const;
 
     OutputHead *createHead(WAYLIB_SERVER_NAMESPACE::WOutput *output);
     LogicalOutput *createNormalOutput(OutputHead *head);
@@ -245,6 +251,8 @@ private:
     // goes through here too, so reads observe the last write without waiting
     // for that echo.
     QHash<QString, OutputGroupMemberInfo> m_groupMembership;
+    QHash<WAYLIB_SERVER_NAMESPACE::WInputDevice *,
+          QPointer<WAYLIB_SERVER_NAMESPACE::WOutput>> m_inputMappings;
     QList<OutputHead *> m_heads;
     QList<LogicalOutput *> m_outputs;
     QPoint m_layoutOrigin;

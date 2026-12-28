@@ -10,6 +10,8 @@
 #include "common/treelandlogging.h"
 #include "modules/input-manager/inputmanagerinterfacev1.h"
 #include "seat/seatmanager.h"
+#include "core/waylandserver.h"
+#include "output/outputmanager.h"
 
 #include <libinput.h>
 #include <xkbcommon/xkbcommon.h>
@@ -512,6 +514,10 @@ void InputManager::onInputAssigned(WInputDevice *input)
 {
     auto *seat = input->seat();
     Q_ASSERT(seat);
+    if (!input->isVirtual()) {
+        if (auto *hardware = WaylandServer::instance()->outputHardware())
+            hardware->bindInputDevice(input);
+    }
     auto *seatConfig = seatUserConfig(seat);
 
     if (!configurationReady(seatConfig)) {

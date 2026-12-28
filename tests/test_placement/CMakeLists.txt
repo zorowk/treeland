@@ -8,6 +8,6 @@ qt_add_executable(test_placement
     "${PROJECT_SOURCE_DIR}/src/placement/cascadesequencer.h"
 )
 target_include_directories(test_placement PRIVATE "${PROJECT_SOURCE_DIR}/src")
-target_link_libraries(test_placement PRIVATE Qt::Test)
+target_link_libraries(test_placement PRIVATE Qt::Test Qt::Gui)
 add_test(NAME test_placement COMMAND test_placement)
 set_tests_properties(test_placement PROPERTIES TIMEOUT 30)

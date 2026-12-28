@@ -91,13 +91,19 @@ void WCursorPrivate::on_motion(wlr_pointer_motion_event *event)
     }
 }
 
+static QPointF mapAbsolutePosition(wlr_input_device *device, const QPointF &position)
+{
+    auto *input = WInputDevice::fromHandle(device);
+    return input ? input->mapAbsolute(position) : position;
+}
+
 void WCursorPrivate::on_motion_absolute(wlr_pointer_motion_absolute_event *event)
 {
     auto *device = &event->pointer->base;
     const QPointF oldPos = q_func()->position();
+    const auto point = mapAbsolutePosition(device, { event->x, event->y });
     double lx, ly;
-    wlr_cursor_absolute_to_layout_coords(handle.get(), device,
-                                         event->x, event->y, &lx, &ly);
+    wlr_cursor_absolute_to_layout_coords(handle.get(), device, point.x(), point.y(), &lx, &ly);
     const QPointF rawDelta(lx - oldPos.x(), ly - oldPos.y());
 
     if (!applyPointerConstraint(device, oldPos, rawDelta))
@@ -417,7 +423,8 @@ void WCursor::setScalePosition(wlr_input_device *device, const QPointF &ratio)
 {
     Q_ASSERT(layout());
     const QPointF oldPos = position();
-    wlr_cursor_warp_absolute(handle(), device, ratio.x(), ratio.y());
+    const auto point = mapAbsolutePosition(device, ratio);
+    wlr_cursor_warp_absolute(handle(), device, point.x(), point.y());
 
     if (oldPos != position())
         Q_EMIT positionChanged();
@@ -688,6 +695,7 @@ void WCursor::detachInputDevice(WInputDevice *device)
 
     qCDebug(lcWlCursor) << "Detaching input device" << device->qtDevice()->name() 
                          << "from cursor";
+    device->setAbsoluteTransform({});
     wlr_cursor_detach_input_device(handle(), device->handle());
 
     if (d->eventWindow && device->seat()) {

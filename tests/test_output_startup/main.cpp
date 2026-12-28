@@ -26,6 +26,8 @@
 #include <wsocket.h>
 #include <wbackend.h>
 #include <wcursor.h>
+#include <winputdevice.h>
+#include <wseat.h>
 #include <woutput.h>
 #include <woutputitem.h>
 #include <woutputlayer.h>
@@ -435,6 +437,100 @@ private Q_SLOTS:
         QVERIFY(waitForConfigReady(cfg));
         QCOMPARE(cfg->uuid(), storedUuid);
         QVERIFY(outputManager->findOutputByUuid(storedUuid));
+    }
+
+    void absoluteInputFollowsPhysicalPanel()
+    {
+        auto *server = WaylandServer::instance();
+        auto *hardware = server->outputHardware();
+        auto *seat = server->seat();
+        auto *groups = find_server_interface<OutputGroupManagerInterfaceV1>(server);
+        QVERIFY(groups && seat && seat->cursor());
+        QVERIFY(!groups->createGroup(QString::fromLatin1(kUuid1),
+                                     { QString::fromLatin1(kUuid2) }).isEmpty());
+
+        auto *frame = addHeadlessOutputWithIdentity("Input", "SN-F");
+        auto *panel = addHeadlessOutputWithIdentity("Input", "SN-P", 1280, 1024);
+        QVERIFY(frame && panel);
+        QTRY_VERIFY_WITH_TIMEOUT(hardware->outputFor(frame) && hardware->outputFor(panel), 5s);
+        const auto frameId = hardware->outputFor(frame)->uuid();
+        const auto panelId = hardware->outputFor(panel)->uuid();
+        auto *head = hardware->outputHeadByUuid(panelId);
+        QVERIFY(head && head->output() == panel);
+
+        wlr_pointer physical;
+        wlr_pointer remote;
+        wlr_pointer_init(&physical, nullptr, "panel-pointer");
+        wlr_pointer_init(&remote, nullptr, "remote-pointer");
+        const auto finish = qScopeGuard([&] {
+            wlr_pointer_finish(&remote);
+            wlr_pointer_finish(&physical);
+        });
+        physical.output_name = strdup(panel->handle()->name);
+        WInputDevice device(&physical.base);
+        WInputDevice pointer(&remote.base, true);
+        seat->attachInputDevice(&device);
+        seat->attachInputDevice(&pointer);
+        hardware->bindInputDevice(&device);
+        const QPointF bar(0.5, 100.0 / 1024);
+        QCOMPARE(device.mapAbsolute(bar), bar);
+        const auto name = groups->createGroup(frameId, { panelId });
+        QVERIFY(!name.isEmpty());
+        QCOMPARE(hardware->mode(), OutputManager::Mode::Copy);
+        QCOMPARE(device.mapAbsolute(bar).y(), -52.0 / 720);
+        QCOMPARE(pointer.mapAbsolute(bar), bar);
+
+        // Geometry remains outside while wlroots clamps the actual cursor.
+        wlr_pointer_motion_absolute_event motion { &physical, 1, bar.x(), bar.y() };
+        wl_signal_emit_mutable(&physical.events.motion_absolute, &motion);
+        const auto desktop = hardware->outputFor(frame)->geometry();
+        QCOMPARE(seat->cursor()->position(), QPointF(desktop.center().x(), desktop.top()));
+
+        hardware->bindInputDevice(&pointer, frame);
+        WOutputStateGuard state;
+        wlr_output_state_set_transform(state.get(), WL_OUTPUT_TRANSFORM_90);
+        wlr_output_state_set_scale(state.get(), 1.25f);
+        QVERIFY(head->commitConfiguration(state.get(), true));
+        const QPointF point(0.25, 0.5);
+        const QPointF expected(0.5, (0.25 - head->contentRect().y()) / head->contentRect().height());
+        QCOMPARE(device.mapAbsolute(point), expected);
+        QCOMPARE(pointer.mapAbsolute(point), point);
+        auto *cursor = seat->cursor();
+        seat->setCursor(nullptr);
+        seat->setCursor(cursor);
+        QCOMPARE(device.mapAbsolute(point), expected);
+
+        hardware->writeOutputGroupMembership(panelId, name, 1,
+                                              QDateTime::currentMSecsSinceEpoch() + 10000);
+        groups->notifyOutputAvailabilityChanged();
+        QVERIFY(head->isSource());
+        QCOMPARE(device.mapAbsolute(point), point);
+        QVERIFY(pointer.mapAbsolute(point) != point);
+        // wlroots rotates for the promoted panel. The remote device still
+        // targets the unrotated frame, whose content fills its full height.
+        QCOMPARE(panel->orientation(), WOutput::R90);
+        wlr_pointer_motion_absolute_event rotated { &remote, 2, 0.5, 0.25 };
+        wl_signal_emit_mutable(&remote.events.motion_absolute, &rotated);
+        wlr_box box {};
+        wlr_output_layout_get_box(cursor->layout()->handle(), panel->handle(), &box);
+        QVERIFY(box.width > 0 && box.height > 0);
+        QCOMPARE(cursor->position(), QPointF(box.x + box.width * 0.5, box.y + box.height * 0.25));
+        hardware->bindInputDevice(&pointer, panel);
+        QCOMPARE(pointer.mapAbsolute(point), point);
+        hardware->bindInputDevice(&pointer, frame);
+        QVERIFY(pointer.mapAbsolute(point) != point);
+        hardware->bindInputDevice(&pointer, nullptr);
+        QCOMPARE(pointer.mapAbsolute(point), point);
+        hardware->bindInputDevice(&pointer, frame);
+        QVERIFY(groups->dissolveGroup(name));
+        QCOMPARE(pointer.mapAbsolute(point), point);
+
+        QVERIFY(!groups->createGroup(frameId, { panelId }).isEmpty());
+        hardware->bindInputDevice(&pointer, panel);
+        QVERIFY(pointer.mapAbsolute(point) != point);
+        wlr_output_destroy(panel->handle());
+        QCOMPARE(device.mapAbsolute(point), point);
+        QCOMPARE(pointer.mapAbsolute(point), point);
     }
 
     void sharedFrameFollowsSource()

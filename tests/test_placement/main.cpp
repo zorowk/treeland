@@ -70,6 +70,35 @@ private Q_SLOTS:
         QCOMPARE(mirrorContentRect(odd, odd), QRectF(0, 0, 1, 1));
     }
 
+    void mirrorAbsoluteCoordinates()
+    {
+        const auto rect = mirrorContentRect({ 1920, 1080 }, { 1280, 1024 });
+        const auto map = mirrorInputTransform(rect, 0, 0);
+        for (double x : { 0.0, 1.0 }) {
+            QCOMPARE(map.map(QPointF(x, 152.0 / 1024)), QPointF(x, 0));
+            QCOMPARE(map.map(QPointF(x, 872.0 / 1024)), QPointF(x, 1));
+        }
+        QCOMPARE(map.map(QPointF(0.5, 0.5)), QPointF(0.5, 0.5));
+        QCOMPARE(map.map(QPointF(0.5, 100.0 / 1024)).y(), -52.0 / 720);
+        const auto wide = mirrorContentRect({ 1024, 768 }, { 1920, 1080 });
+        const auto horizontal = mirrorInputTransform(wide, 0, 0);
+        QCOMPARE(horizontal.map(QPointF(0.125, 0.5)), QPointF(0, 0.5));
+        QCOMPARE(horizontal.map(QPointF(0.875, 0.5)), QPointF(1, 0.5));
+
+        // The same raw point after wlroots applies each possible source rotation.
+        const QPointF rotated[] = { { 0.25, 0.375 }, { 0.625, 0.25 },
+                                    { 0.75, 0.625 }, { 0.375, 0.75 } };
+        for (int panel = 0; panel < 4; ++panel) {
+            for (int source = 0; source < 4; ++source) {
+                const auto transform = mirrorInputTransform(rect, panel, source);
+                QCOMPARE(transform.map(rotated[source]), map.map(rotated[panel]));
+            }
+        }
+        QVERIFY(mirrorInputTransform({}, 1, 0).isIdentity());
+        QVERIFY(mirrorInputTransform(rect, 4, 0).isIdentity());
+        QVERIFY(mirrorInputTransform(rect, 0, 7).isIdentity());
+    }
+
     void mirrorPrefersDetailedImageOverExactAspectRatio()
     {
         const QSize source(2160, 1440);

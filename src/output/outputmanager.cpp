@@ -13,6 +13,7 @@
 #include "utils/graphicsplatform.h"
 #include "modules/output-group/outputgroupmanagerinterfacev1.h"
 #include "output/logicaloutput.h"
+#include "output/mirrortransform.h"
 #include "output/outputhead.h"
 #include "outputconfig.hpp"
 #include "placement/placement.h"
@@ -32,7 +33,11 @@
 #include <limits>
 #include <utility>
 
+#include <libinput.h>
 #include <WBackend>
+#include <wcursor.h>
+#include <winputdevice.h>
+#include <wseat.h>
 #ifndef DISABLE_XWAYLAND
 #include <WXWayland>
 #endif
@@ -55,6 +60,21 @@ bool hasSavedOutputState(OutputConfig *config)
                       || !config->scaleIsDefaultValue()
                       || !config->transformIsDefaultValue()
                       || !config->adaptiveSyncEnabledIsDefaultValue());
+}
+
+QString inputOutputName(WAYLIB_SERVER_NAMESPACE::WInputDevice *device)
+{
+    auto *handle = device->handle();
+    if (wlr_input_device_is_libinput(handle)) {
+        if (auto *native = wlr_libinput_get_device_handle(handle)) {
+            if (const char *name = libinput_device_get_output_name(native))
+                return QString::fromUtf8(name);
+        }
+    }
+    const char *name = handle->type == WLR_INPUT_DEVICE_TOUCH
+        ? wlr_touch_from_input_device(handle)->output_name
+        : wlr_pointer_from_input_device(handle)->output_name;
+    return QString::fromUtf8(name);
 }
 
 bool outputMatchesId(LogicalOutput *output, const QString &outputId)
@@ -222,6 +242,9 @@ OutputManager::OutputManager(RootSurfaceContainer *rootContainer,
             this, &OutputManager::configurationChanged);
     connect(this, &OutputManager::modeChanged, this, &OutputManager::configurationChanged);
 
+    connect(this, &OutputManager::configurationChanged, this, &OutputManager::refreshInputMappings);
+    connect(this, &OutputManager::outputsChanged, this, &OutputManager::refreshInputMappings);
+
     m_placementTracker = std::make_unique<PlacementTracker>(m_rootContainer, this, this);
 }
 
@@ -298,6 +321,68 @@ void OutputManager::setPrimaryOutput(LogicalOutput *output, bool updateDconfig)
     if (!m_applyingOutputGroups)
         m_primaryHead = output ? output->sourceHead() : nullptr;
     m_rootContainer->setPrimaryOutput(output);
+}
+
+void OutputManager::bindInputDevice(WInputDevice *device, WOutput *suggestedOutput)
+{
+    if (!device || (device->type() != WInputDevice::Type::Pointer
+                    && device->type() != WInputDevice::Type::Touch))
+        return;
+
+    if (!m_inputMappings.contains(device)) {
+        connect(device, &QObject::destroyed, this, [this, device] {
+            m_inputMappings.remove(device);
+        });
+    }
+    m_inputMappings.insert(device, suggestedOutput);
+    if (auto *seat = device->seat()) {
+        connect(seat, &WSeat::cursorChanged, this, &OutputManager::refreshInputMappings,
+                Qt::UniqueConnection);
+    }
+    applyInputMapping(device, suggestedOutput);
+}
+
+void OutputManager::refreshInputMappings()
+{
+    for (auto it = m_inputMappings.cbegin(); it != m_inputMappings.cend(); ++it)
+        applyInputMapping(it.key(), it.value());
+}
+
+void OutputManager::applyInputMapping(WInputDevice *device, WOutput *suggestedOutput) const
+{
+    auto *seat = device->seat();
+    auto *cursor = seat ? seat->cursor() : nullptr;
+    if (!cursor) {
+        device->setAbsoluteTransform({});
+        return;
+    }
+
+    // A virtual pointer follows its suggested object only. Hardware names
+    // can resolve again when the same connector is plugged back in.
+    auto *head = outputHeadFor(suggestedOutput);
+    if (!device->isVirtual()) {
+        const auto name = inputOutputName(device);
+        if (!name.isEmpty()) {
+            for (auto *candidate : m_heads) {
+                if (candidate->output() && candidate->output()->name() == name) {
+                    head = candidate;
+                    break;
+                }
+            }
+        }
+    }
+
+    auto *desktop = head ? head->logicalOutput() : nullptr;
+    auto *source = desktop ? desktop->output() : nullptr;
+    QTransform transform;
+    if (source && head->output() != source) {
+        transform = mirrorInputTransform(head->contentRect(), int(head->output()->orientation()),
+                                         int(source->orientation()));
+    }
+    device->setAbsoluteTransform(transform);
+    wlr_cursor_map_input_to_region(cursor->handle(), device->handle(), nullptr);
+    wlr_cursor_map_input_to_output(cursor->handle(), device->handle(),
+                                   source ? source->handle() : nullptr);
 }
 
 void OutputManager::setBackend(WBackend *backend)
