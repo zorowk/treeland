@@ -599,6 +599,71 @@ private Q_SLOTS:
         QTRY_VERIFY_WITH_TIMEOUT(root->outputs().size() == 1, 10s);
     }
 
+    void sleepingDesktopKeepsWindow()
+    {
+        auto *server = WaylandServer::instance();
+        auto *root = server->rootSurfaceContainer();
+        auto *secondary = addSecondaryOutput("TestMonitor", "SN-DPMS", 1280, 720);
+        QVERIFY(secondary);
+        const auto session = server->sessionManager()->globalSession();
+        HeadlessClientDriver client(session->socket()->fullServerName().toUtf8());
+        QVERIFY(client.start());
+        auto *window = createMappedWindow(client, 260, 180);
+        QVERIFY(window);
+        const QPointF position = secondary->geometry().topLeft() + QPointF(60, 60);
+        window->setPositionAutomatic(false);
+        window->setOwnsOutput(secondary);
+        window->setPosition(position);
+        QTRY_COMPARE_WITH_TIMEOUT(window->geometry().topLeft(), position, 5s);
+
+        QVERIFY(secondary->sourceHead()->setPower(false));
+        root->refreshOutput(secondary);
+        QCOMPARE(window->ownsOutput(), secondary);
+        QCOMPARE(window->geometry().topLeft(), position);
+        QVERIFY(secondary->sourceHead()->setPower(true));
+        QCOMPARE(window->ownsOutput(), secondary);
+        QCOMPARE(window->geometry().topLeft(), position);
+
+        client.stop();
+        destroyOutput(secondary);
+        QTRY_VERIFY_WITH_TIMEOUT(root->outputs().size() == 1, 10s);
+    }
+
+    void replacementDisplayRestoresPositionWithCurrentState()
+    {
+        auto *server = WaylandServer::instance();
+        auto *root = server->rootSurfaceContainer();
+        auto *secondary = addSecondaryOutput("TestMonitor", "SN-OLD", 1280, 720);
+        QVERIFY(secondary);
+        const auto area = secondary->geometry();
+        const auto session = server->sessionManager()->globalSession();
+        HeadlessClientDriver client(session->socket()->fullServerName().toUtf8());
+        QVERIFY(client.start());
+        auto *window = createMappedWindow(client, 260, 180);
+        QVERIFY(window);
+        const QPointF position = area.topLeft() + QPointF(60, 60);
+        window->setPositionAutomatic(false);
+        window->setOwnsOutput(secondary);
+        window->setPosition(position);
+        QTRY_COMPARE_WITH_TIMEOUT(window->geometry().topLeft(), position, 5s);
+
+        destroyOutput(secondary);
+        QTRY_COMPARE_WITH_TIMEOUT(window->ownsOutput(), root->primaryOutput(), 5s);
+        window->maximize();
+        QTRY_VERIFY_WITH_TIMEOUT(window->isMaximized(), 5s);
+
+        auto *replacement = addSecondaryOutput("TestMonitor", "SN-NEW", 1280, 720);
+        QVERIFY(replacement);
+        QCOMPARE(replacement->geometry(), area);
+        QTRY_COMPARE_WITH_TIMEOUT(window->ownsOutput(), replacement, 5s);
+        QVERIFY(window->isMaximized());
+        QCOMPARE(window->normalGeometry().topLeft(), position);
+
+        client.stop();
+        destroyOutput(replacement);
+        QTRY_VERIFY_WITH_TIMEOUT(root->outputs().size() == 1, 10s);
+    }
+
     void differentGeometryDoesNotRestore()
     {
         auto *server = WaylandServer::instance();

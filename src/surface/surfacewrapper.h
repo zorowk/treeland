@@ -344,6 +344,8 @@ public:
 
     quint64 interactiveMoveResizeCount() const;
     void incrementInteractiveMoveResizeCount();
+    QPointF placementPosition() const;
+    void restorePosition(LogicalOutput *targetOutput, const QPointF &position);
     void restorePlacement(LogicalOutput *targetOutput,
                           State targetState,
                           TileMode targetTileMode,

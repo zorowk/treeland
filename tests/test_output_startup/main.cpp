@@ -1082,6 +1082,15 @@ private Q_SLOTS:
         QCOMPARE(root->primaryOutput(), source3);
         QCOMPARE(server->globalConfig()->primaryOutputId(), out1Id);
 
+        // Explicitly selecting the mirror must keep its connector preference.
+        auto *mirrorHead = outputManager->outputHeadByUuid(QString::fromLatin1(kUuid1));
+        QVERIFY(mirrorHead && mirrorHead != source3->sourceHead());
+        outputManager->setPrimaryHead(source3->sourceHead());
+        QTRY_COMPARE_WITH_TIMEOUT(server->globalConfig()->primaryOutputId(), out3Id, 5s);
+        outputManager->setPrimaryHead(mirrorHead);
+        QTRY_COMPARE_WITH_TIMEOUT(server->globalConfig()->primaryOutputId(), out1Id, 5s);
+        QCOMPARE(root->primaryOutput(), source3);
+
         // Dissolving group restores out1 as primary.
         QVERIFY(groupManager->dissolveGroup(groupA));
         QTRY_COMPARE_WITH_TIMEOUT(outputManager->mode(), OutputManager::Mode::Extension, 5s);
@@ -1199,6 +1208,8 @@ private Q_SLOTS:
         const auto base = *desktop->basePosition();
         const QRectF initial = desktop->geometry();
         QVERIFY(!initial.isEmpty());
+        const QString layoutId = outputManager->outputLayoutId();
+        QVERIFY(!layoutId.isEmpty());
         const QPointer<OutputHead> oldSource = desktop->sourceHead();
         QSignalSpy geometry(desktop.data(), &LogicalOutput::geometryChanged);
         QSignalSpy arranged(desktop.data(), &LogicalOutput::surfacesArranged);
@@ -1234,6 +1245,7 @@ private Q_SLOTS:
         QCOMPARE(sourceItem->parentItem(), root->parentItem());
         const auto siblings = root->parentItem()->childItems();
         QVERIFY(siblings.indexOf(sourceItem) < siblings.indexOf(root));
+        QCOMPARE(outputManager->outputLayoutId(), layoutId);
         QCOMPARE(atSwitch, initial);
         QCOMPARE(desktop->geometry(), initial);
         QVERIFY(desktop->basePosition());
@@ -1259,7 +1271,10 @@ private Q_SLOTS:
         QCOMPARE(desktop->geometry(), initial);
         QVERIFY(geometry.isEmpty());
         QVERIFY(arranged.isEmpty());
+        QVERIFY(root->isActiveLayoutOutput(desktop.data()));
+        QCOMPARE(outputManager->outputLayoutId(), layoutId);
         QVERIFY(out4->sourceHead()->disable());
+        QVERIFY(!root->isActiveLayoutOutput(desktop.data()));
         groupManager->notifyOutputAvailabilityChanged();
         QTRY_VERIFY_WITH_TIMEOUT(
             [&]() {
@@ -1274,6 +1289,7 @@ private Q_SLOTS:
 
         QCoreApplication::sendPostedEvents(outputManager, QEvent::MetaCall);
         QVERIFY(desktop && desktop->output() == wout3);
+        QVERIFY(outputManager->outputLayoutId() != layoutId);
         QCOMPARE(atSwitch, initial);
         QCOMPARE(desktop->geometry().size(), QSizeF(1440, 900) / wout3->scale());
         QCOMPARE(geometry.size(), 1);

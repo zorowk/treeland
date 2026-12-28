@@ -25,9 +25,9 @@ public:
     SessionOutputChannel(Session *session, OutputManager *hardware);
 
     void setScale(WAYLIB_SERVER_NAMESPACE::WOutput *output, qreal scale);
-    void setPrimary(LogicalOutput *output);
-    void applyColor(LogicalOutput *output, qreal brightness, uint32_t temperature,
-                    std::function<void(LogicalOutput::CommitColorResult)> completed);
+    void setPrimary(OutputHead *output);
+    void applyColor(OutputHead *output, qreal brightness, uint32_t temperature,
+                    std::function<void(OutputHead::CommitColorResult)> completed);
     void configure(WAYLIB_SERVER_NAMESPACE::WOutputManagerV1 *protocol,
                    wlr_output_configuration_v1 *configuration, bool onlyTest);
 

@@ -261,6 +261,16 @@ OutputManager::~OutputManager()
         delete m_outputs.takeLast();
 }
 
+void OutputManager::setPrimaryHead(OutputHead *head)
+{
+    if (!head || !head->active() || !head->logicalOutput())
+        return;
+
+    m_config->setPrimaryOutputId(head->getOutputId());
+    setPrimaryOutput(head->logicalOutput());
+    m_primaryHead = head;
+}
+
 void OutputManager::setPrimaryOutput(LogicalOutput *output, bool updateDconfig)
 {
     if (updateDconfig && output)
@@ -981,51 +991,11 @@ QList<LogicalOutput *> OutputManager::activeLayoutOutputs() const
 QString OutputManager::outputLayoutId() const
 {
     const auto active = activeLayoutOutputs();
-    QList<Placement::OutputLayoutEntry> entries;
-    entries.reserve(active.size());
-    for (LogicalOutput *output : active) {
-        entries.append({
-            .id = output->getOutputId(),
-            .geometry = output->geometry(),
-        });
-    }
-    return Placement::outputLayoutId(entries);
-}
-
-LogicalOutput *OutputManager::findActiveOutput(const QString &outputId,
-                                        const QRectF &preferredGeometry) const
-{
-    if (outputId.isEmpty())
-        return nullptr;
-
-    LogicalOutput *firstMatch = nullptr;
-    LogicalOutput *bestMatch = nullptr;
-    qreal bestDistSq = std::numeric_limits<qreal>::max();
-    const QPointF preferredCenter = preferredGeometry.center();
-    const bool hasPreferred = preferredGeometry.isValid() && !preferredGeometry.isEmpty();
-
-    const auto active = activeLayoutOutputs();
-    for (LogicalOutput *output : active) {
-        if (output->getOutputId() != outputId)
-            continue;
-        if (!firstMatch)
-            firstMatch = output;
-        if (!hasPreferred)
-            return output;
-
-        const QRectF geo = output->geometry();
-        if (geo.contains(preferredCenter))
-            return output;
-
-        const QPointF diff = geo.center() - preferredCenter;
-        const qreal distSq = diff.x() * diff.x() + diff.y() * diff.y();
-        if (distSq < bestDistSq) {
-            bestDistSq = distSq;
-            bestMatch = output;
-        }
-    }
-
-    return bestMatch ? bestMatch : firstMatch;
+    QList<QRectF> areas;
+    areas.reserve(active.size());
+    for (auto *output : active)
+        areas.append(output->geometry());
+    return Placement::outputLayoutId(areas);
 }
 
 OutputManager::Mode OutputManager::mode() const

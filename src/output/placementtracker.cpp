@@ -7,8 +7,7 @@
 #include "core/rootsurfacecontainer.h"
 #include "output/logicaloutput.h"
 #include "outputmanager.h"
-
-#include <QSet>
+#include "placement/placement.h"
 
 PlacementTracker::PlacementTracker(RootSurfaceContainer *rootContainer,
                                    OutputManager *outputManager,
@@ -46,32 +45,12 @@ bool PlacementTracker::isTrackable(const SurfaceWrapper *surface)
         && surface->surfaceRole() != SurfaceWrapper::SurfaceRole::PrivilegedOverlay;
 }
 
-Placement::PlacementSnapshotState PlacementTracker::snapshotState(const WindowData &data)
-{
-    return {
-        .outputId = data.outputId,
-        .state = static_cast<int>(data.state),
-        .tileMode = static_cast<int>(data.tileMode),
-        .interactiveMoveResizeCount = data.interactiveMoveResizeCount,
-    };
-}
-
 PlacementTracker::WindowData PlacementTracker::dataForWindow(const SurfaceWrapper *surface) const
 {
-    WindowData data;
-    if (!surface)
-        return data;
-
-    LogicalOutput *owns = surface->ownsOutput();
-    data.outputId = owns ? owns->getOutputId() : QString();
-    data.geometry = surface->geometry();
-    data.normalGeometry = surface->normalGeometry();
-    data.normalGeometryArea = surface->normalGeometryArea();
-    data.state = surface->surfaceState();
-    data.tileMode = surface->tileMode();
-    data.tilingGeometry = surface->tilingGeometry();
-    data.interactiveMoveResizeCount = surface->interactiveMoveResizeCount();
-    return data;
+    auto *owns = surface->ownsOutput();
+    if (!owns || surface->geometry().isEmpty())
+        return {};
+    return { owns->geometry(), surface->placementPosition(), surface->interactiveMoveResizeCount() };
 }
 
 void PlacementTracker::eraseSurface(SurfaceWrapper *surface)
@@ -80,7 +59,6 @@ void PlacementTracker::eraseSurface(SurfaceWrapper *surface)
         return;
 
     m_savedWindows.removeOne(surface);
-    m_lastRestoreData.remove(surface);
     for (auto it = m_data.begin(); it != m_data.end();) {
         it->remove(surface);
         if (it->isEmpty() && it.key() != m_currentKey)
@@ -95,27 +73,9 @@ bool PlacementTracker::canSave(const SurfaceWrapper *surface) const
     return m_inhibitCount == 0 && !m_currentKey.isEmpty() && isTrackable(surface);
 }
 
-PlacementTracker::WindowData *PlacementTracker::ensureCurrentEntry(SurfaceWrapper *surface)
-{
-    auto &dataMap = m_data[m_currentKey];
-    auto it = dataMap.find(surface);
-    if (it != dataMap.end() && it->isValid())
-        return &it.value();
-
-    const WindowData full = dataForWindow(surface);
-    if (!full.isValid()) {
-        if (it != dataMap.end())
-            dataMap.erase(it);
-        return nullptr;
-    }
-
-    return &dataMap.insert(surface, full).value();
-}
-
 void PlacementTracker::init(const QString &key)
 {
     m_currentKey = key;
-    m_lastRestoreData.clear();
 
     if (m_currentKey.isEmpty())
         return;
@@ -173,17 +133,13 @@ void PlacementTracker::add(SurfaceWrapper *surface)
         return;
 
     connect(surface, &SurfaceWrapper::geometryChanged,
-            this, &PlacementTracker::onSurfaceGeometryChanged, Qt::UniqueConnection);
+            this, &PlacementTracker::savePosition, Qt::UniqueConnection);
     connect(surface, &SurfaceWrapper::normalGeometryChanged,
-            this, &PlacementTracker::onSurfaceNormalGeometryChanged, Qt::UniqueConnection);
+            this, &PlacementTracker::savePosition, Qt::UniqueConnection);
     connect(surface, &SurfaceWrapper::ownsOutputChanged,
-            this, &PlacementTracker::onSurfaceOwnsOutputChanged, Qt::UniqueConnection);
-    connect(surface, &SurfaceWrapper::surfaceStateChanged,
-            this, &PlacementTracker::onSurfaceStateChanged, Qt::UniqueConnection);
-    connect(surface, &SurfaceWrapper::tileModeChanged,
-            this, &PlacementTracker::onSurfaceTileModeChanged, Qt::UniqueConnection);
+            this, &PlacementTracker::savePosition, Qt::UniqueConnection);
     connect(surface, &SurfaceWrapper::interactiveMoveResizeCountChanged,
-            this, &PlacementTracker::onSurfaceInteractionFinished, Qt::UniqueConnection);
+            this, &PlacementTracker::savePosition, Qt::UniqueConnection);
     connect(surface, &SurfaceWrapper::surfaceRoleChanged,
             this, &PlacementTracker::onSurfaceRoleChanged, Qt::UniqueConnection);
 
@@ -205,12 +161,10 @@ void PlacementTracker::remove(SurfaceWrapper *surface)
     // temporary reparenting in ShellHandler): preserve saved layout snapshots
     // and keep lifecycle cleanup wired until aboutToBeInvalidated / destroyed.
     disconnect(surface, &SurfaceWrapper::typeChanged, this, &PlacementTracker::onSurfaceTypeChanged);
-    disconnect(surface, &SurfaceWrapper::geometryChanged, this, &PlacementTracker::onSurfaceGeometryChanged);
-    disconnect(surface, &SurfaceWrapper::normalGeometryChanged, this, &PlacementTracker::onSurfaceNormalGeometryChanged);
-    disconnect(surface, &SurfaceWrapper::ownsOutputChanged, this, &PlacementTracker::onSurfaceOwnsOutputChanged);
-    disconnect(surface, &SurfaceWrapper::surfaceStateChanged, this, &PlacementTracker::onSurfaceStateChanged);
-    disconnect(surface, &SurfaceWrapper::tileModeChanged, this, &PlacementTracker::onSurfaceTileModeChanged);
-    disconnect(surface, &SurfaceWrapper::interactiveMoveResizeCountChanged, this, &PlacementTracker::onSurfaceInteractionFinished);
+    disconnect(surface, &SurfaceWrapper::geometryChanged, this, &PlacementTracker::savePosition);
+    disconnect(surface, &SurfaceWrapper::normalGeometryChanged, this, &PlacementTracker::savePosition);
+    disconnect(surface, &SurfaceWrapper::ownsOutputChanged, this, &PlacementTracker::savePosition);
+    disconnect(surface, &SurfaceWrapper::interactiveMoveResizeCountChanged, this, &PlacementTracker::savePosition);
     disconnect(surface, &SurfaceWrapper::surfaceRoleChanged, this, &PlacementTracker::onSurfaceRoleChanged);
     m_savedWindows.removeOne(surface);
 }
@@ -225,23 +179,17 @@ void PlacementTracker::restore(const QString &key)
         return;
     }
 
-    QSet<QString> activeOutputIds;
+    QHash<QString, LogicalOutput *> targets;
     const auto activeOutputs = m_outputManager->activeLayoutOutputs();
-    activeOutputIds.reserve(activeOutputs.size());
-    for (LogicalOutput *output : activeOutputs) {
-        const QString id = output ? output->getOutputId() : QString();
-        if (!id.isEmpty())
-            activeOutputIds.insert(id);
+    for (auto *output : activeOutputs) {
+        const auto area = Placement::areaKey(output->geometry());
+        // Coincident desktops have no unique spatial target. Keep the live placement.
+        targets.insert(area, targets.contains(area) ? nullptr : output);
     }
 
-    // Snapshot the previous layout's map by value: the next line may insert a new
-    // `key` into m_data, which can rehash the outer QHash and invalidate any
-    // iterator into it. QHash is implicitly shared, so this copy is cheap.
-    const auto oldMap = !m_currentKey.isEmpty() ? m_data.value(m_currentKey) : QHash<SurfaceWrapper *, WindowData>{};
     auto &dataMap = m_data[key];
 
     qCDebug(lcTlOutput) << "PlacementTracker::restore layout" << m_currentKey << "->" << key
-                        << "activeOutputs" << activeOutputIds
                         << "trackedWindows" << m_savedWindows.size()
                         << "savedInTarget" << dataMap.size();
 
@@ -261,64 +209,17 @@ void PlacementTracker::restore(const QString &key)
             continue;
         }
 
-        const auto it = dataMap.constFind(surface);
-        if (it == dataMap.constEnd() || !it->isValid()) {
-            LogicalOutput *owns = surface->ownsOutput();
-            qCDebug(lcTlOutput) << "Skip restore for" << surface->appId()
-                                << "reason=no-saved-snapshot"
-                                << "targetLayout" << key
-                                << "currentOutput" << (owns ? owns->getOutputId() : QString());
-        } else {
-            const WindowData &saved = it.value();
-            const Placement::PlacementSnapshotState current = snapshotState(dataForWindow(surface));
-            const Placement::PlacementSnapshotState target = snapshotState(saved);
-
-            std::optional<Placement::PlacementSnapshotState> lastRestore;
-            if (const auto lastIt = m_lastRestoreData.constFind(surface);
-                lastIt != m_lastRestoreData.constEnd()) {
-                lastRestore = snapshotState(lastIt.value());
-            }
-
-            std::optional<Placement::PlacementSnapshotState> previous;
-            if (const auto prevIt = oldMap.constFind(surface); prevIt != oldMap.constEnd())
-                previous = snapshotState(prevIt.value());
-
-            if (Placement::shouldRestorePlacement(current, target, lastRestore, previous, activeOutputIds)) {
-                if (LogicalOutput *targetOutput = m_outputManager->findActiveOutput(saved.outputId, saved.geometry)) {
-                    qCDebug(lcTlOutput) << "Restoring placement for" << surface->appId()
-                                        << "to output" << saved.outputId
-                                        << "layout" << key
-                                        << "state" << static_cast<int>(saved.state)
-                                        << "geometry" << saved.geometry;
-                    surface->restorePlacement(targetOutput,
-                                              saved.state,
-                                              saved.tileMode,
-                                              saved.geometry,
-                                              saved.normalGeometry,
-                                              saved.normalGeometryArea,
-                                              saved.tilingGeometry);
-                    if (const WindowData restored = dataForWindow(surface); restored.isValid())
-                        m_lastRestoreData[surface] = restored;
-                } else {
-                    qCDebug(lcTlOutput) << "Skip restore for" << surface->appId()
-                                        << "reason=target-output-not-found"
-                                        << "savedOutput" << saved.outputId
-                                        << "targetLayout" << key;
-                }
-            } else {
-                qCDebug(lcTlOutput) << "Skip restore for" << surface->appId()
-                                    << "reason=intent-changed"
-                                    << "current(out,state,tile,cnt)" << current.outputId
-                                    << current.state << current.tileMode << current.interactiveMoveResizeCount
-                                    << "target(out,state,tile,cnt)" << target.outputId
-                                    << target.state << target.tileMode << target.interactiveMoveResizeCount
-                                    << "hasLastRestore" << lastRestore.has_value()
-                                    << "hasPrevious" << previous.has_value();
+        const auto saved = dataMap.value(surface);
+        if (saved.isValid()
+            && saved.interactiveMoveResizeCount == surface->interactiveMoveResizeCount()) {
+            if (auto *output = targets.value(Placement::areaKey(saved.area))) {
+                qCDebug(lcTlOutput) << "Restoring position for" << surface->appId()
+                                    << saved.position << "on" << saved.area;
+                surface->restorePosition(output, saved.position);
             }
         }
 
-        // Record live state back into the target layout map (even when skipped):
-        // skipping restore adopts the window's user-modified placement as the new baseline.
+        // A user move supersedes the old position for this layout.
         if (const WindowData updated = dataForWindow(surface); updated.isValid())
             dataMap[surface] = updated;
         else
@@ -328,78 +229,17 @@ void PlacementTracker::restore(const QString &key)
     m_currentKey = key;
 }
 
-void PlacementTracker::onSurfaceGeometryChanged()
+void PlacementTracker::savePosition()
 {
     auto *surface = qobject_cast<SurfaceWrapper *>(sender());
     if (!canSave(surface))
         return;
 
-    if (WindowData *entry = ensureCurrentEntry(surface))
-        entry->geometry = surface->geometry();
-}
-
-void PlacementTracker::onSurfaceNormalGeometryChanged()
-{
-    auto *surface = qobject_cast<SurfaceWrapper *>(sender());
-    if (!canSave(surface))
-        return;
-
-    if (WindowData *entry = ensureCurrentEntry(surface)) {
-        entry->normalGeometry = surface->normalGeometry();
-        entry->normalGeometryArea = surface->normalGeometryArea();
-    }
-}
-
-void PlacementTracker::onSurfaceOwnsOutputChanged()
-{
-    auto *surface = qobject_cast<SurfaceWrapper *>(sender());
-    if (!canSave(surface))
-        return;
-
-    LogicalOutput *owns = surface->ownsOutput();
-    const QString outputId = owns ? owns->getOutputId() : QString();
-    if (outputId.isEmpty()) {
+    const auto data = dataForWindow(surface);
+    if (data.isValid())
+        m_data[m_currentKey][surface] = data;
+    else
         m_data[m_currentKey].remove(surface);
-        return;
-    }
-
-    if (WindowData *entry = ensureCurrentEntry(surface))
-        entry->outputId = outputId;
-}
-
-void PlacementTracker::onSurfaceStateChanged()
-{
-    auto *surface = qobject_cast<SurfaceWrapper *>(sender());
-    if (!canSave(surface))
-        return;
-
-    if (WindowData *entry = ensureCurrentEntry(surface)) {
-        entry->state = surface->surfaceState();
-        entry->tileMode = surface->tileMode();
-        entry->tilingGeometry = surface->tilingGeometry();
-    }
-}
-
-void PlacementTracker::onSurfaceTileModeChanged()
-{
-    auto *surface = qobject_cast<SurfaceWrapper *>(sender());
-    if (!canSave(surface))
-        return;
-
-    if (WindowData *entry = ensureCurrentEntry(surface)) {
-        entry->tileMode = surface->tileMode();
-        entry->tilingGeometry = surface->tilingGeometry();
-    }
-}
-
-void PlacementTracker::onSurfaceInteractionFinished()
-{
-    auto *surface = qobject_cast<SurfaceWrapper *>(sender());
-    if (!canSave(surface))
-        return;
-
-    if (WindowData *entry = ensureCurrentEntry(surface))
-        entry->interactiveMoveResizeCount = surface->interactiveMoveResizeCount();
 }
 
 void PlacementTracker::onSurfaceRoleChanged()
@@ -409,7 +249,6 @@ void PlacementTracker::onSurfaceRoleChanged()
         return;
 
     if (!isTrackable(surface)) {
-        m_lastRestoreData.remove(surface);
         for (auto &dataMap : m_data) {
             dataMap.remove(surface);
         }

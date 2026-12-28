@@ -95,9 +95,9 @@ public:
     qreal scaleAt(const QPointF &position);
     QPointF defaultPosition(LogicalOutput *output);
     QString primaryOutputName() const;
-    void setPrimaryOutput(const QString &name);
-    void applyColor(LogicalOutput *output, qreal brightness, uint32_t temperature,
-                    std::function<void(LogicalOutput::CommitColorResult)> completed);
+    void setPrimaryOutput(OutputHead *head);
+    void applyColor(OutputHead *output, qreal brightness, uint32_t temperature,
+                    std::function<void(OutputHead::CommitColorResult)> completed);
 
 Q_SIGNALS:
     void desktopGeometryChanged();

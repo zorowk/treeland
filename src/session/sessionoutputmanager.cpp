@@ -140,9 +140,10 @@ QString SessionOutputManager::primaryOutputName() const
 {
     const auto id = m_config->primaryOutputId();
     for (auto *output : m_hardware->outputs()) {
-        auto *native = output->output();
-        if (native && output->getOutputId() == id)
-            return native->name();
+        for (auto *head : output->heads()) {
+            if (head->output() && head->active() && head->getOutputId() == id)
+                return output->output() ? output->output()->name() : QString();
+        }
     }
 
     const auto &outputs = m_hardware->outputs();
@@ -155,20 +156,13 @@ QString SessionOutputManager::primaryOutputName() const
     return QString();
 }
 
-void SessionOutputManager::setPrimaryOutput(const QString &name)
+void SessionOutputManager::setPrimaryOutput(OutputHead *head)
 {
-    for (auto *output : m_hardware->outputs()) {
-        auto *native = output->output();
-        if (!native || native->name() != name)
-            continue;
-
-        m_channel->setPrimary(output);
-        return;
-    }
+    m_channel->setPrimary(head);
 }
 
-void SessionOutputManager::applyColor(LogicalOutput *output, qreal brightness, uint32_t temperature,
-                                     std::function<void(LogicalOutput::CommitColorResult)> completed)
+void SessionOutputManager::applyColor(OutputHead *output, qreal brightness, uint32_t temperature,
+                                     std::function<void(OutputHead::CommitColorResult)> completed)
 {
     m_channel->applyColor(output, brightness, temperature, std::move(completed));
 }
@@ -179,7 +173,7 @@ QList<WOutputState> SessionOutputManager::configuration(const QList<LogicalOutpu
     for (auto *logical : outputs) {
         if (!logical || !logical->output())
             continue;
-        const QPoint position = logical->output()->position();
+        const QPoint position = logical->geometry().topLeft().toPoint();
         for (auto *head : logical->heads()) {
             auto *physical = head->output();
             if (!physical || !physical->handle())

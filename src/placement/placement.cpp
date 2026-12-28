@@ -246,61 +246,31 @@ QPointF cascaded(CascadeSequencer &state,
     return state.next(windowSize, validArea, step, activeWindowAnchor);
 }
 
-QString outputLayoutId(const QList<OutputLayoutEntry> &outputs)
+QString areaKey(const QRectF &area)
 {
-    QStringList parts;
-    parts.reserve(outputs.size());
+    if (area.isEmpty())
+        return {};
 
     const auto formatCoord = [](qreal v) -> QString {
         const double quantized = static_cast<double>(std::llround(v * 100.0)) / 100.0;
         return QString::number(quantized == 0.0 ? 0.0 : quantized, 'f', 2);
     };
 
-    for (const OutputLayoutEntry &entry : outputs) {
-        if (entry.id.isEmpty() || entry.geometry.isEmpty())
-            continue;
-
-        parts.append(QStringLiteral("%1@%2,%3,%4x%5")
-                         .arg(entry.id,
-                              formatCoord(entry.geometry.x()),
-                              formatCoord(entry.geometry.y()),
-                              formatCoord(entry.geometry.width()),
-                              formatCoord(entry.geometry.height())));
-    }
-
-    if (parts.isEmpty())
-        return QString();
-
-    std::sort(parts.begin(), parts.end());
-    return parts.join(QLatin1Char('|'));
+    return QStringLiteral("%1,%2,%3x%4").arg(formatCoord(area.x()),
+                                             formatCoord(area.y()),
+                                             formatCoord(area.width()),
+                                             formatCoord(area.height()));
 }
 
-bool shouldRestorePlacement(const PlacementSnapshotState &current,
-                            const PlacementSnapshotState &target,
-                            const std::optional<PlacementSnapshotState> &lastRestore,
-                            const std::optional<PlacementSnapshotState> &previous,
-                            const QSet<QString> &activeOutputIds)
+QString outputLayoutId(const QList<QRectF> &areas)
 {
-    // outputId is intentionally excluded: target.outputId is where the window belongs,
-    // while matches() only tests whether the user modified state, tiling, or geometry.
-    const auto matches = [](const PlacementSnapshotState &a, const PlacementSnapshotState &b) {
-        return a.interactiveMoveResizeCount == b.interactiveMoveResizeCount
-            && a.state == b.state
-            && a.tileMode == b.tileMode;
-    };
-
-    if (matches(current, target))
-        return true;
-
-    if (lastRestore && matches(current, *lastRestore) && !lastRestore->outputId.isEmpty()
-        && current.outputId == lastRestore->outputId) {
-        return true;
+    QStringList parts;
+    for (const auto &area : areas) {
+        if (!area.isEmpty())
+            parts.append(areaKey(area));
     }
-
-    if (previous && !previous->outputId.isEmpty() && !activeOutputIds.contains(previous->outputId))
-        return true;
-
-    return false;
+    std::sort(parts.begin(), parts.end());
+    return parts.join(QLatin1Char('|'));
 }
 
 } // namespace Placement

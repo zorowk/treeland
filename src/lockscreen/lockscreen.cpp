@@ -121,7 +121,6 @@ void LockScreen::bindOutputItem(LogicalOutput *output)
     auto outputItem = output->outputItem();
     if (!outputItem)
         return;
-    connect(outputItem, &WOutputItem::geometryChanged, this, &LockScreen::repositionLoginView);
 
 #if EXT_SESSION_LOCK_V1
     connect(outputItem, &WOutputItem::geometryChanged, this, &LockScreen::onOutputGeometryChanged);
@@ -156,6 +155,7 @@ void LockScreen::addOutput(LogicalOutput *output)
 
     SurfaceContainer::addOutput(output);
     connect(output, &LogicalOutput::sourceHeadChanged, this, &LockScreen::onSourceHeadChanged);
+    connect(output, &LogicalOutput::geometryChanged, this, &LockScreen::repositionLoginView);
     bindOutputItem(output);
 
     if (!m_impl) {
@@ -190,6 +190,7 @@ void LockScreen::removeOutput(LogicalOutput *output)
     qCDebug(lcTlShell) << "Removing output from lock screen:" << output;
 
     SurfaceContainer::removeOutput(output);
+    disconnect(output, &LogicalOutput::geometryChanged, this, &LockScreen::repositionLoginView);
     disconnect(output, &LogicalOutput::sourceHeadChanged, this, &LockScreen::onSourceHeadChanged);
     if (auto *item = output->outputItem()) {
         disconnect(item, nullptr, this, nullptr);
@@ -294,12 +295,12 @@ void LockScreen::repositionLoginView()
         return;
     }
 
-    if (!out || !out->outputItem()) {
+    if (!out || out->geometry().isEmpty()) {
         return;
     }
 
-    const auto pos = out->outputItem()->position();
-    const auto size = out->outputItem()->size();
+    const auto pos = out->geometry().topLeft();
+    const auto size = out->geometry().size();
 
     m_loginView->setX(pos.x());
     m_loginView->setY(pos.y());

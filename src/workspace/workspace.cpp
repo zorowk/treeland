@@ -402,12 +402,11 @@ WorkspaceListModel *Workspace::models()
 
 namespace {
 
-// Copy-mode proxies mirror a real output, and a disabled output reports stale
-// geometry: neither may own a window.
+// DPMS leaves the desktop and its windows in place.
 bool canOwnWindow(LogicalOutput *candidate)
 {
-    return candidate && candidate->sourceHead() && candidate->output()
-        && candidate->output()->isEnabled();
+    return candidate && candidate->sourceHead() && candidate->sourceHead()->active()
+        && candidate->output() && !candidate->geometry().isEmpty();
 }
 
 // Zero means "no overlap", which must never win: the caller then keeps the
@@ -462,10 +461,9 @@ void Workspace::updateSurfaceOwnsOutput(SurfaceWrapper *surface)
     if (!surface->positionAutomatic())
         output = outputWithLargestOverlap(current, outputs, surface->geometry());
 
-    // ownsOutput() is only ever cleared by invalidate() (WOutput gone), so a
-    // non-null native output is exactly "the output this surface points at is
-    // still usable".
-    if (!output && canOwnWindow(current) && outputs.contains(current->output()))
+    // Frame pacing can drop a sleeping output even while it owns the window.
+    if (!output && canOwnWindow(current)
+        && (!current->output()->isEnabled() || outputs.contains(current->output())))
         return;
 
     if (!output && !outputs.isEmpty()) {

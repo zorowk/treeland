@@ -496,22 +496,28 @@ static int commit_after_leaving_copy_mode(struct test_ctx *ctx)
     if (!ctx->secondary_result_received || ctx->secondary_result_value != 0)
         return 0;
 
+    ctx->secondary_brightness_count = 0;
+    ctx->secondary_color_temperature_count = 0;
     int entered = 0;
     if (!invoke_on_server_thread(protocol_test_enter_copy_mode, &entered) || !entered)
         return 0;
     if (wl_display_roundtrip(ctx->display) < 0)
         return 0;
 
-    ctx->secondary_brightness_count = 0;
-    ctx->secondary_color_temperature_count = 0;
+    ctx->secondary_result_received = 0;
+    treeland_output_picture_control_v2_commit(ctx->secondary_picture_control);
+    if (wl_display_roundtrip(ctx->display) < 0 || !ctx->secondary_result_received
+        || ctx->secondary_result_value != 0)
+        return 0;
+
     int left = 0;
     if (!invoke_on_server_thread(protocol_test_leave_copy_mode, &left) || !left)
         return 0;
     if (wl_display_roundtrip(ctx->display) < 0)
         return 0;
 
-    /* Re-attaching to the recreated normal output re-emits initial values. */
-    if (ctx->secondary_brightness_count < 1 || ctx->secondary_color_temperature_count < 1)
+    /* Only the desktop changed. The same physical control stays attached. */
+    if (ctx->secondary_brightness_count != 0 || ctx->secondary_color_temperature_count != 0)
         return 0;
 
     ctx->secondary_result_received = 0;

@@ -10,6 +10,7 @@
 #include "rootsurfacecontainer.h"
 #include "core/waylandserver.h"
 #include "output/logicaloutput.h"
+#include "output/outputmanager.h"
 
 #include <WOutput>
 
@@ -35,7 +36,7 @@ public:
 
     SessionOutputManager *const owner;
     QString uuid;
-    QPointer<LogicalOutput> controlOutput;
+    QPointer<OutputHead> controlOutput;
 
     // Pending protocol values accumulated since the last commit; nullopt means
     // "not set". Color temperature valid range [1000, 20000], brightness
@@ -56,11 +57,11 @@ protected:
 
 private:
     void resolveOutput();
-    void attachOutput(LogicalOutput *output);
+    void attachOutput(OutputHead *output);
     void detachOutput();
     void becomeInert();
 
-    QList<QMetaObject::Connection> modelConnections;
+    QMetaObject::Connection outputsChanged;
     QList<QMetaObject::Connection> configConnections;
 };
 
@@ -70,40 +71,29 @@ PictureControlV2Private::PictureControlV2Private(PictureControlV2 *_q, wl_resour
     , owner(owner)
     , uuid(_uuid)
 {
-    // The uuid must identify an output that is part of the desktop at creation
-    // time. Otherwise the object is still created, but v2 requires an immediate
-    // result (invalid_output) instead of the initial values, and the object is
-    // inert from the start: no output model tracking, no recovery.
-    //
-    // "Part of the desktop" is Output::isActive(), not Output::isEnabled(): DPMS
-    // switches the panel off without taking the output out of the desktop, and
-    // invalid_output is terminal, so treating a sleeping output as invalid would
-    // kill picture control for the rest of the idle cycle and beyond.
-    auto *output = WaylandServer::instance()->getOutputByUuid(uuid);
-    if (!output || !output->isActive()) {
+    // The uuid must identify an active output at creation time. Otherwise
+    // the object is still created, but v2 requires an immediate result
+    // (invalid_output) instead of the initial values, and the object is inert
+    // from the start: no output model tracking, no recovery.
+    auto *output = WaylandServer::instance()->outputHardware()->outputHeadByUuid(uuid);
+    if (!output || !output->active()) {
         send_result(commit_result_invalid_output);
         becomeInert();
         return;
     }
 
-    // Commits and value events follow the output that currently carries this
-    // uuid, so re-resolve whenever the output model changes.
-    auto *model = WaylandServer::instance()->rootSurfaceContainer()->outputModel();
-    modelConnections = {
-        QObject::connect(model, &QAbstractItemModel::rowsInserted, q, [this] {
-            resolveOutput();
-        }),
-        QObject::connect(model, &QAbstractItemModel::rowsRemoved, q, [this] {
-            resolveOutput();
-        }),
-    };
+    // A mirror can disappear without removing a desktop from the model.
+    auto *hardware = WaylandServer::instance()->outputHardware();
+    outputsChanged = QObject::connect(hardware, &OutputManager::outputsChanged, q, [this] {
+        resolveOutput();
+    });
 
     attachOutput(output);
 }
 
 void PictureControlV2Private::resolveOutput()
 {
-    attachOutput(WaylandServer::instance()->getOutputByUuid(uuid));
+    attachOutput(WaylandServer::instance()->outputHardware()->outputHeadByUuid(uuid));
 }
 
 void PictureControlV2Private::detachOutput()
@@ -123,16 +113,14 @@ void PictureControlV2Private::becomeInert()
 
     // An inert object stops following the output model: it must not pick up an
     // output that appears later with the same uuid.
-    for (const auto &connection : std::as_const(modelConnections))
-        QObject::disconnect(connection);
-    modelConnections.clear();
+    QObject::disconnect(outputsChanged);
 
     detachOutput();
 }
 
-void PictureControlV2Private::attachOutput(LogicalOutput *output)
+void PictureControlV2Private::attachOutput(OutputHead *output)
 {
-    if (inert || controlOutput == output)
+    if (inert || (output && controlOutput == output))
         return;
 
     detachOutput();
@@ -224,7 +212,7 @@ void PictureControlV2Private::commit(Resource *resource)
     // v2: range validation happens on the set_* requests with a fatal protocol
     // error, so a commit only fails for output-related reasons
     // (invalid_output, unsupported, failed).
-    if (!controlOutput || !controlOutput->isActive()) {
+    if (!controlOutput || !controlOutput->active()) {
         pendingColorTemperature.reset();
         pendingBrightness.reset();
         // invalid_output is the last event this object ever sends: it becomes
@@ -250,17 +238,17 @@ void PictureControlV2Private::commit(Resource *resource)
     uint32_t treelandColorTemp = pendingColorTemperature ? *pendingColorTemperature : 0;
 
     QPointer<PictureControlV2> guard(q);
-    owner->applyColor(controlOutput, treelandBrightness, treelandColorTemp, [guard, this](LogicalOutput::CommitColorResult result) {
+    owner->applyColor(controlOutput, treelandBrightness, treelandColorTemp, [guard, this](OutputHead::CommitColorResult result) {
         if (!guard || inert)
             return;
         switch (result) {
-        case LogicalOutput::CommitColorResult::Success:
+        case OutputHead::CommitColorResult::Success:
             send_result(commit_result_success);
             break;
-        case LogicalOutput::CommitColorResult::Unsupported:
+        case OutputHead::CommitColorResult::Unsupported:
             send_result(commit_result_unsupported);
             break;
-        case LogicalOutput::CommitColorResult::Failed:
+        case OutputHead::CommitColorResult::Failed:
             send_result(commit_result_failed);
             break;
         }
@@ -286,6 +274,7 @@ public:
     wl_global *global() const;
 
     OutputManagerV2 *q;
+    QMetaObject::Connection primarySourceChanged;
 
 protected:
     void bind_resource(Resource *resource) override;
@@ -321,14 +310,11 @@ void OutputManagerV2Private::destroy(Resource *resource)
 
 void OutputManagerV2Private::set_primary_output(Resource *resource, const QString &uuid)
 {
-    auto *o = WaylandServer::instance()->getOutputByUuid(uuid);
-    auto *native = o ? o->output() : nullptr;
-    // v2: an empty or unknown uuid, and an output that is not part of the
-    // desktop, are rejected via primary_output_failed instead of a protocol
-    // error. A DPMS-off output still is the primary output, so isActive() rather
-    // than isEnabled() keeps "the screen is primary" and "you may set it as
-    // primary" from contradicting each other.
-    if (!q->isActive() || !o || !o->isActive()) {
+    auto *head = WaylandServer::instance()->outputHardware()->outputHeadByUuid(uuid);
+    // v2: an empty or unknown uuid, and a disabled output, are rejected via
+    // primary_output_failed instead of a protocol error.
+    if (!q->isActive() || !head || !head->logicalOutput()
+        || !head->active()) {
         send_primary_output_failed(resource->handle, primary_output_failed_reason_invalid_output);
         return;
     }
@@ -337,8 +323,8 @@ void OutputManagerV2Private::set_primary_output(Resource *resource, const QStrin
     // setPrimaryOutput() is a no-op when the output is already primary, but v2
     // requires a primary_output event to confirm every set_primary_output
     // request, so confirm same-value requests explicitly.
-    const bool changed = container->primaryOutput() != o;
-    q->session()->outputManager()->setPrimaryOutput(native->name());
+    const bool changed = container->primaryOutput() != head->logicalOutput();
+    q->session()->outputManager()->setPrimaryOutput(head);
     if (!changed)
         q->onPrimaryOutputChanged();
 }
@@ -373,6 +359,7 @@ OutputManagerV2::OutputManagerV2(Session *session)
     connect(WaylandServer::instance()->rootSurfaceContainer(),
             &RootSurfaceContainer::primaryOutputChanged,
             this, &OutputManagerV2::onPrimaryOutputChanged);
+    onPrimaryOutputChanged();
 }
 
 OutputManagerV2::~OutputManagerV2()
@@ -402,6 +389,11 @@ QByteArrayView OutputManagerV2::interfaceName() const
 void OutputManagerV2::onPrimaryOutputChanged()
 {
     auto *primaryOutput = WaylandServer::instance()->rootSurfaceContainer()->primaryOutput();
+    disconnect(d->primarySourceChanged);
+    if (primaryOutput) {
+        d->primarySourceChanged = connect(primaryOutput, &LogicalOutput::sourceHeadChanged,
+                                          this, &OutputManagerV2::onPrimaryOutputChanged);
+    }
     for (const auto &resource : d->resourceMap()) {
         d->send_primary_output(resource->handle,
                                primaryOutput ? primaryOutput->uuid() : QString());

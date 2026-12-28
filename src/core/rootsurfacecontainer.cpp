@@ -612,6 +612,11 @@ void RootSurfaceContainer::updateSurfaceOutputs(SurfaceWrapper *surface,
                 return !activeOutputs.contains(output);
             });
         }
+        // Count sleeping desktops above so the single-output shortcut cannot
+        // assign their windows to the only lit display.
+        outputs.removeIf([](WOutput *output) {
+            return !output->isEnabled();
+        });
     } else {
         // Unreachable today: every caller skips layer surfaces (see the loops in
         // addOutput() and onOutputActiveChanged()). This branch has no isActive()
@@ -623,7 +628,7 @@ void RootSurfaceContainer::updateSurfaceOutputs(SurfaceWrapper *surface,
     // A new window's initial position is (0,0) before placement, so geometry-based
     // intersection may not include ownsOutput. Add it to keep outputs consistent.
     auto *owns = surface->ownsOutput();
-    if (surface->positionAutomatic() && isActiveLayoutOutput(owns)) {
+    if (surface->positionAutomatic() && isActiveLayoutOutput(owns) && owns->output()->isEnabled()) {
         if (WOutput *ownsOutput = owns->output(); !outputs.contains(ownsOutput))
             outputs.append(ownsOutput);
     }

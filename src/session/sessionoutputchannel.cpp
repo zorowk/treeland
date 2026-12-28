@@ -24,18 +24,18 @@ void SessionOutputChannel::setScale(WAYLIB_SERVER_NAMESPACE::WOutput *output, qr
         m_hardware->setScale(output, scale);
 }
 
-void SessionOutputChannel::setPrimary(LogicalOutput *output)
+void SessionOutputChannel::setPrimary(OutputHead *output)
 {
     if (isActive())
-        m_hardware->setPrimaryOutput(output, true);
+        m_hardware->setPrimaryHead(output);
 }
 
-void SessionOutputChannel::applyColor(LogicalOutput *output, qreal brightness, uint32_t temperature,
-                                     std::function<void(LogicalOutput::CommitColorResult)> completed)
+void SessionOutputChannel::applyColor(OutputHead *output, qreal brightness, uint32_t temperature,
+                                     std::function<void(OutputHead::CommitColorResult)> completed)
 {
     if (!isActive()) {
         if (completed)
-            completed(LogicalOutput::CommitColorResult::Failed);
+            completed(OutputHead::CommitColorResult::Failed);
         return;
     }
 

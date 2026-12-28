@@ -22,13 +22,13 @@
 | 未知 uuid | 用未知 uuid 请求 `get_picture_control` | 对象仍创建，但**无需 commit** 即收到 `result=invalid_output(3)`，且**无**初始 `brightness`/`color_temperature`；连接保持 |
 | 失效后提交 | 已收到 `invalid_output` 的对象再 `commit`（含 `set_*` + `commit`） | 不再有任何事件（`result_event_count` 不变），连接保持，仅 `destroy` 有效 |
 | 提交（无变更） | `commit` 且无 pending 值 | `result` 事件值为 `success`(0) |
-| 退出 copy mode 后提交 | 针对副输出创建 picture control，经 `Copy` 再退回 `Extension` 后对其 `commit` | 退出 copy mode 后重新下发初始亮度/色温，且 `commit` 返回 `success`(0) 而非 `invalid_output`(3) |
+| 退出 copy mode 后提交 | 针对副输出创建 picture control，经 `Copy` 再退回 `Extension` 后对其 `commit` | 复制期间和退出后均不重复下发初始亮度/色温，且 `commit` 返回 `success`(0) 而非 `invalid_output`(3) |
 | 设置越界色温 | `set_color_temperature(500)` | 立即引发致命协议错误 `error.invalid_color_temperature`(0)，连接断开，无 `result` 事件 |
 
 ## 生产结果
 
-uuid 来自真实 output 的 `Output::uuid()`；picture control 在**未失效**期间按 uuid
-跟随输出（监听 output model 增删重新解析，输出回来后会补发初始值）。
+uuid 来自物理头的 `OutputHead::uuid()`；picture control 在**未失效**期间按 uuid
+跟随输出（监听硬件输出增删重新解析，输出回来后会补发初始值）。
 `commit_result` 枚举值与 v1 的 uint flag（1=成功/0=失败）相反。
 
 `invalid_output` 是**终结**结果：无论是创建时立即下发，还是后续 `commit` 返回，

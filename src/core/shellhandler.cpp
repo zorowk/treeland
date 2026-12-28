@@ -41,7 +41,6 @@
 #include <wlayershell.h>
 #include <wlayersurface.h>
 #include <woutputrenderwindow.h>
-#include <woutputitem.h>
 #include <woutputlayout.h>
 #include <wserver.h>
 #include <wxdgoutput.h>
@@ -113,18 +112,11 @@ ShellHandler::ShellHandler(RootSurfaceContainer *rootContainer, [[maybe_unused]]
     connect(m_rootSurfaceContainer->outputModel(),
             &QAbstractItemModel::rowsInserted,
             this,
-            [this] {
-                for (auto *output : m_rootSurfaceContainer->outputs()) {
-                    if (!output->sourceHead())
-                        continue;
-                    watchXWaylandDesktopOutput(output);
-                }
-                updateXWaylandDesktopProperties();
-            });
+            &ShellHandler::watchXWaylandDesktopOutputs);
     connect(m_rootSurfaceContainer->outputModel(),
             &QAbstractItemModel::rowsRemoved,
             this,
-            &ShellHandler::updateXWaylandDesktopProperties);
+            &ShellHandler::watchXWaylandDesktopOutputs);
     connect(m_workspace, &Workspace::currentIndexChanged,
             this, &ShellHandler::updateXWaylandDesktopProperties);
     connect(WaylandServer::instance(), &WaylandServer::showDesktopStateChanged,
@@ -136,23 +128,23 @@ ShellHandler::ShellHandler(RootSurfaceContainer *rootContainer, [[maybe_unused]]
 }
 
 #ifndef DISABLE_XWAYLAND
-void ShellHandler::watchXWaylandDesktopOutput(LogicalOutput *output)
+void ShellHandler::watchXWaylandDesktopOutputs()
 {
-    connect(output,
-            &LogicalOutput::exclusiveZoneChanged,
-            this,
-            &ShellHandler::updateXWaylandDesktopProperties,
-            Qt::UniqueConnection);
-    connect(output->outputItem(),
-            &WOutputItem::geometryChanged,
-            this,
-            &ShellHandler::updateXWaylandDesktopProperties,
-            Qt::UniqueConnection);
-    connect(output,
-            &LogicalOutput::activeChanged,
-            this,
-            &ShellHandler::updateXWaylandDesktopProperties,
-            Qt::UniqueConnection);
+    for (const auto &connection : std::as_const(m_desktopOutputConnections))
+        disconnect(connection);
+    m_desktopOutputConnections.clear();
+
+    for (auto *output : m_rootSurfaceContainer->outputs()) {
+        m_desktopOutputConnections.append(connect(output, &LogicalOutput::sourceHeadChanged,
+                                                 this, &ShellHandler::watchXWaylandDesktopOutputs));
+        m_desktopOutputConnections.append(connect(output, &LogicalOutput::exclusiveZoneChanged,
+                                                 this, &ShellHandler::updateXWaylandDesktopProperties));
+        m_desktopOutputConnections.append(connect(output, &LogicalOutput::geometryChanged,
+                                                 this, &ShellHandler::updateXWaylandDesktopProperties));
+        m_desktopOutputConnections.append(connect(output, &LogicalOutput::activeChanged,
+                                                 this, &ShellHandler::updateXWaylandDesktopProperties));
+    }
+    updateXWaylandDesktopProperties();
 }
 
 void ShellHandler::watchXWaylandWorkspaceNames()
@@ -414,12 +406,7 @@ WXWayland *ShellHandler::createXWayland(WServer *server,
         auto atomNoTitlebar = xwayland->atom("_DEEPIN_NO_TITLEBAR");
         xwayland->setAtomSupported(atomNoTitlebar, true);
 
-        for (auto *output : m_rootSurfaceContainer->outputs()) {
-            if (!output->sourceHead())
-                continue;
-            watchXWaylandDesktopOutput(output);
-        }
-        updateXWaylandDesktopProperties();
+        watchXWaylandDesktopOutputs();
 
         auto session = WaylandServer::instance()->sessionManager()->sessionForXWayland(xwayland);
         if (auto *panels = candidatePanels(session.get()))

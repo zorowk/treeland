@@ -3,7 +3,6 @@
 
 #pragma once
 
-#include "placement/placement.h"
 #include "surface/surfacewrapper.h"
 
 #include <QHash>
@@ -15,25 +14,18 @@
 class OutputManager;
 class RootSurfaceContainer;
 
-// Tracks per-layout window placement and state snapshots (KWin PlacementTracker
-// style) so windows evacuated during output unplug/disable/mode changes are
-// restored to their previous output, geometry, and state when the layout returns.
+// Remember window positions for each arrangement of logical desktop rectangles.
 class PlacementTracker : public QObject
 {
     Q_OBJECT
 public:
     struct WindowData
     {
-        QString outputId;
-        QRectF geometry;
-        QRectF normalGeometry;
-        QRectF normalGeometryArea;
-        SurfaceWrapper::State state = SurfaceWrapper::State::Normal;
-        SurfaceWrapper::TileMode tileMode = SurfaceWrapper::TileMode::None;
-        QRectF tilingGeometry;
+        QRectF area;
+        QPointF position;
         quint64 interactiveMoveResizeCount = 0;
 
-        bool isValid() const { return !outputId.isEmpty() && !geometry.isEmpty(); }
+        bool isValid() const { return !area.isEmpty(); }
     };
 
     explicit PlacementTracker(RootSurfaceContainer *rootContainer,
@@ -50,12 +42,7 @@ public:
     void remove(SurfaceWrapper *surface);
 
 private Q_SLOTS:
-    void onSurfaceGeometryChanged();
-    void onSurfaceNormalGeometryChanged();
-    void onSurfaceOwnsOutputChanged();
-    void onSurfaceStateChanged();
-    void onSurfaceTileModeChanged();
-    void onSurfaceInteractionFinished();
+    void savePosition();
     void onSurfaceRoleChanged();
     void onSurfaceTypeChanged();
     void onSurfaceInvalidated();
@@ -64,16 +51,13 @@ private Q_SLOTS:
 private:
     static bool isCandidateType(const SurfaceWrapper *surface);
     static bool isTrackable(const SurfaceWrapper *surface);
-    static Placement::PlacementSnapshotState snapshotState(const WindowData &data);
     WindowData dataForWindow(const SurfaceWrapper *surface) const;
     void eraseSurface(SurfaceWrapper *surface);
     bool canSave(const SurfaceWrapper *surface) const;
-    WindowData *ensureCurrentEntry(SurfaceWrapper *surface);
 
     RootSurfaceContainer *m_rootContainer = nullptr;
     OutputManager *m_outputManager = nullptr;
     QHash<QString, QHash<SurfaceWrapper *, WindowData>> m_data;
-    QHash<SurfaceWrapper *, WindowData> m_lastRestoreData;
     QList<SurfaceWrapper *> m_savedWindows;
     QString m_currentKey;
     int m_inhibitCount = 0;

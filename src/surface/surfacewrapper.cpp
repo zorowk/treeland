@@ -2946,6 +2946,22 @@ void SurfaceWrapper::incrementInteractiveMoveResizeCount()
     Q_EMIT interactiveMoveResizeCountChanged();
 }
 
+QPointF SurfaceWrapper::placementPosition() const
+{
+    if (m_surfaceState == State::Normal || m_normalGeometry.isEmpty())
+        return position();
+    return m_normalGeometry.topLeft();
+}
+
+void SurfaceWrapper::restorePosition(LogicalOutput *targetOutput, const QPointF &position)
+{
+    // A layout change only restores the origin. Keep the live size and let
+    // the current state determine the visible bounds on the target desktop.
+    const QRectF normal(position, m_normalGeometry.size());
+    restorePlacement(targetOutput, m_surfaceState, m_tileMode, QRectF(position, size()),
+                     normal, m_normalGeometryArea, m_tilingGeometry);
+}
+
 void SurfaceWrapper::restorePlacement(LogicalOutput *targetOutput,
                                       State targetState,
                                       TileMode targetTileMode,
@@ -4292,12 +4308,9 @@ qreal SurfaceWrapper::getOutputDevicePixelRatio(const QPointF &pos) const
         }
 
         for (auto woutput : outputs) {
-            if (woutput && woutput->isEnabled()) {
-                QRectF outputGeometry(woutput->position(), woutput->size());
-                if (outputGeometry.contains(pos)) {
-                    return woutput->scale();
-                }
-            }
+            auto *desktopOutput = WaylandServer::instance()->getOutput(woutput);
+            if (desktopOutput && desktopOutput->geometry().contains(pos))
+                return woutput->scale();
         }
     }
 

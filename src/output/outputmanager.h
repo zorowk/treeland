@@ -69,7 +69,6 @@ public:
 
     QList<LogicalOutput *> activeLayoutOutputs() const;
     QString outputLayoutId() const;
-    LogicalOutput *findActiveOutput(const QString &outputId, const QRectF &preferredGeometry = QRectF()) const;
 
     Mode mode() const;
     // The cursor placement belongs to the startup: before the initial output scan
@@ -105,6 +104,8 @@ public:
                                     qlonglong lastSetSourceTime) override;
     void applyOutputGroups() override;
 
+    OutputHead *outputHeadByUuid(const QString &uuid) const;
+    void setPrimaryHead(OutputHead *head);
     LogicalOutput *findOutputByUuid(const QString &uuid) const;
 Q_SIGNALS:
     void modeChanged();
@@ -158,7 +159,6 @@ private:
     OutputHead *createHead(WAYLIB_SERVER_NAMESPACE::WOutput *output);
     LogicalOutput *createNormalOutput(OutputHead *head);
     OutputHead *outputHeadFor(WAYLIB_SERVER_NAMESPACE::WOutput *output) const;
-    OutputHead *outputHeadByUuid(const QString &uuid) const;
     OutputHead *outputHeadById(const QString &id) const;
     QList<OutputHead *> outputHeads() const;
     void registerOutput(LogicalOutput *output, bool addToLayout);

@@ -157,7 +157,7 @@ private:
                                       SurfaceWrapper *wrapper);
 #ifndef DISABLE_XWAYLAND
     void updateXWaylandDesktopProperties();
-    void watchXWaylandDesktopOutput(LogicalOutput *output);
+    void watchXWaylandDesktopOutputs();
     void watchXWaylandWorkspaceNames();
 #endif
     void onWorkspaceCountChanged();
@@ -185,6 +185,7 @@ private:
     void revokePrivilegedOverlay(SurfaceWrapper *wrapper);
     TreelandWallpaperShellInterfaceV1 *m_wallpaperShell = nullptr;
 #ifndef DISABLE_XWAYLAND
+    QList<QMetaObject::Connection> m_desktopOutputConnections;
     QList<WAYLIB_SERVER_NAMESPACE::WXWayland *> m_xwaylands;
 #endif
 
