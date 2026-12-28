@@ -28,8 +28,10 @@
 #include <wcursor.h>
 #include <woutput.h>
 #include <woutputitem.h>
+#include <woutputlayer.h>
 #include <woutputlayout.h>
 #include <woutputrenderwindow.h>
+#include <wquicktextureproxy.h>
 #include <wscopedvalue.h>
 #include <wlr_all.h>
 
@@ -43,7 +45,9 @@
 #include <QEventLoop>
 #include <QList>
 #include <QMetaObject>
+#include <QPainter>
 #include <QPointer>
+#include <QQuickPaintedItem>
 #include <QScopeGuard>
 #include <QSignalSpy>
 #include <QThread>
@@ -431,6 +435,78 @@ private Q_SLOTS:
         QVERIFY(waitForConfigReady(cfg));
         QCOMPARE(cfg->uuid(), storedUuid);
         QVERIFY(outputManager->findOutputByUuid(storedUuid));
+    }
+
+    void sharedFrameFollowsSource()
+    {
+        auto *server = WaylandServer::instance();
+        auto *hardware = server->outputHardware();
+        auto *groups = find_server_interface<OutputGroupManagerInterfaceV1>(server);
+        QVERIFY(groups);
+        const QString first = QString::fromLatin1(kUuid1);
+        const QString second = QString::fromLatin1(kUuid2);
+        const QString third = QStringLiteral("77777777-7777-7777-7777-777777777777");
+        auto *cfg = DConfigManager::instance()->outputConfig(QStringLiteral("SharedFrameSN-C"));
+        QVERIFY(waitForConfigReady(cfg));
+        cfg->setUuid(third);
+        flushConfig(cfg);
+        auto *panel = addHeadlessOutputWithIdentity("SharedFrame", "SN-C");
+        QVERIFY(panel);
+        QTRY_VERIFY_WITH_TIMEOUT(hardware->outputHeadByUuid(third), 5s);
+        auto *a = hardware->outputHeadByUuid(first);
+        auto *b = hardware->outputHeadByUuid(second);
+        auto *c = hardware->outputHeadByUuid(third);
+        QVERIFY(a && b && c);
+        const auto locks = [](OutputHead *head) {
+            auto *output = head->output()->handle();
+            return QPoint(output->attach_render_locks, output->software_cursor_locks);
+        };
+        const QPoint pair(1, 1);
+        const QPoint initialA = locks(a);
+        const QPoint initialB = locks(b);
+        const QPoint initialC = locks(c);
+        const QString name = groups->createGroup(first, { second });
+        QVERIFY(!name.isEmpty());
+        QCOMPARE(locks(a), initialA + pair);
+        QCOMPARE(locks(b), initialB);
+        verifySharedFrame(a, b);
+        QPointer<WOutputViewport> previous = a->screenViewport();
+        a->recreateSourcePresentation();
+        a->applyPendingGeometry();
+        QVERIFY(!previous);
+        QCOMPARE(locks(a), initialA + pair);
+        verifySharedFrame(a, b);
+
+        hardware->writeOutputGroupMembership(third, name, 1, 0);
+        groups->notifyOutputAvailabilityChanged();
+        groups->notifyOutputAvailabilityChanged();
+        QCOMPARE(locks(a), initialA + pair);
+        QCOMPARE(locks(c), initialC);
+        verifySharedFrame(a, c);
+
+        hardware->writeOutputGroupMembership(second, QString(), 0, 0);
+        groups->notifyOutputAvailabilityChanged();
+        QVERIFY(b->isSource());
+        QCOMPARE(locks(a), initialA + pair);
+        QCOMPARE(locks(b), initialB);
+
+        hardware->writeOutputGroupMembership(third, name, 1,
+                                              QDateTime::currentMSecsSinceEpoch() + 10000);
+        groups->notifyOutputAvailabilityChanged();
+        QCOMPARE(locks(a), initialA);
+        QCOMPARE(locks(c), initialC + pair);
+        verifySharedFrame(c, a);
+        QVERIFY(groups->dissolveGroup(name));
+        QCOMPARE(locks(a), initialA);
+        QCOMPARE(locks(c), initialC);
+        QVERIFY(a->screenViewport()->depends().isEmpty());
+        QVERIFY(c->screenViewport()->depends().isEmpty());
+
+        // Unplug the last viewer while the source presentation stays alive.
+        QVERIFY(!groups->createGroup(first, { third }).isEmpty());
+        QCOMPARE(locks(a), initialA + pair);
+        wlr_output_destroy(panel->handle());
+        QCOMPARE(locks(a), initialA);
     }
 
     void mirrorModeFailureKeepsCurrentPicture()
@@ -1872,6 +1948,49 @@ private Q_SLOTS:
     }
 
 private:
+    static void verifySharedFrame(OutputHead *source, OutputHead *viewer)
+    {
+        auto *viewport = source->screenViewport();
+        auto *target = viewer->screenViewport();
+        QVERIFY(viewport && target);
+        QCOMPARE(viewer->mirrorSource(), source);
+        QCOMPARE(target->depends(), QList<WOutputViewport *> { viewport });
+        auto *proxy = viewer->outputItem()->findChild<WQuickTextureProxy *>();
+        QVERIFY(proxy);
+        QCOMPARE(proxy->sourceItem(), viewport->compositedSource());
+
+        // A forced layer requires a shadow pass. The viewer must follow that
+        // final texture without attaching the layer a second time.
+        class Marker final : public QQuickPaintedItem
+        {
+        public:
+            using QQuickPaintedItem::QQuickPaintedItem;
+            void paint(QPainter *painter) override { painter->fillRect(boundingRect(), Qt::red); }
+        };
+        Marker overlay(source->outputItem());
+        overlay.setSize(QSizeF(32, 32));
+        WOutputLayer layer(&overlay);
+        layer.setForce(true);
+        layer.setOutputs({ viewport });
+        layer.setEnabled(true);
+        const auto disable = qScopeGuard([&layer] { layer.setEnabled(false); });
+        viewport->render(true);
+        QVERIFY(viewport->layers().contains(&layer));
+        QVERIFY(viewport->hardwareLayers().isEmpty());
+        QVERIFY(target->layers().isEmpty());
+        QCOMPARE(proxy->sourceItem(), viewport->compositedSource());
+        QVERIFY(proxy->sourceItem() != viewport);
+        layer.setFlags(WOutputLayer::Cursor);
+        viewport->render(true);
+        QVERIFY(layer.inOutputsByHardware().isEmpty());
+        QVERIFY(target->layers().isEmpty());
+        QCOMPARE(proxy->sourceItem(), viewport->compositedSource());
+        layer.setEnabled(false);
+        viewport->render(true);
+        QVERIFY(!viewport->layers().contains(&layer));
+        QCOMPARE(proxy->sourceItem(), viewport->compositedSource());
+    }
+
     WOutput *addHeadlessOutputWithIdentity(const QByteArray &model,
                                            const QByteArray &serial,
                                            int width = 1920,

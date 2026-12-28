@@ -13,7 +13,6 @@
 #include <memory>
 #include <optional>
 #include <functional>
-#include <utility>
 
 #include <woutput.h>
 #include <woutputhelper.h>
@@ -29,8 +28,6 @@ WAYLIB_SERVER_BEGIN_NAMESPACE
 class WOutput;
 class WOutputItem;
 class WOutputViewport;
-class WOutputLayer;
-class WQuickTextureProxy;
 WAYLIB_SERVER_END_NAMESPACE
 
 WAYLIB_SERVER_USE_NAMESPACE
@@ -38,7 +35,6 @@ WAYLIB_SERVER_USE_NAMESPACE
 class LogicalOutput;
 class OutputConfig;
 class Backlight;
-class QQuickItem;
 
 // One physical connector. Owns the QML OutputItem/viewport, hardware state
 // staging and the physical OutputConfig. Logical geometry, surface placement
@@ -46,6 +42,7 @@ class QQuickItem;
 class OutputHead : public QObject
 {
     Q_OBJECT
+    Q_PROPERTY(WOutputItem *outputItem READ outputItem NOTIFY presentationChanged FINAL)
     Q_PROPERTY(QSize frameSize READ frameSize NOTIFY contentGeometryChanged FINAL)
     Q_PROPERTY(QRectF contentRect READ contentRect NOTIFY contentGeometryChanged FINAL)
     Q_PROPERTY(QJSValue rotationOutputHandler READ rotationOutputHandler
@@ -105,7 +102,7 @@ public:
     bool active() const { return output() && m_active; }
     void setActive(bool active);
     bool setPower(bool on);
-    void updateOutputHardwareLayers();
+    void setSharedSource(bool shared);
     void setViewportRotation(WOutput::Transform transform);
     void applyOutputColorConfig();
     void setOutputColor(qreal brightness, uint32_t colorTemperature,
@@ -164,23 +161,19 @@ private:
 
     void createSourceItem();
     void createMirrorItem(OutputHead *proxy);
-    std::pair<WOutputViewport *, QQuickItem *> outputItemProperties() const;
 
     QPointer<LogicalOutput> m_logicalOutput;
-    // The old viewport can still be attached while the logical source changes.
-    QPointer<OutputHead> m_presentationSource;
     QPointer<WOutput> m_woutput;
     WOutputItem *m_item = nullptr;
     WOutputViewport *m_outputViewport = nullptr;
     OutputConfig *m_config = nullptr;
-    QList<WOutputLayer *> m_hardwareLayersOfSourceOutput;
     QMetaObject::Connection m_sourceGeometryConnection;
-    QMetaObject::Connection m_sourceViewportConnection;
     QJSValue m_rotationOutputHandler;
     std::unique_ptr<Backlight> m_backlight;
     qreal m_appliedBrightness = -1;
     uint32_t m_appliedColorTemperature = 0;
     // Power commits leave the configured connector active.
     bool m_active = false;
+    bool m_sharedSource = false;
     bool m_invalidated = false;
 };

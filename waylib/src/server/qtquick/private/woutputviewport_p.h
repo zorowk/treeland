@@ -66,6 +66,7 @@ public:
 
     void updateImplicitSize();
     void updateRenderBufferSource();
+    void setCompositedSource(QQuickItem *source);
 
     W_DECLARE_PUBLIC(WOutputViewport)
     QList<WOutputViewport*> depends;
@@ -77,6 +78,7 @@ public:
     qreal devicePixelRatio = 1.0;
     WOutputBufferRenderer *bufferRenderer = nullptr;
     std::shared_ptr<WSGViewport> viewport = std::make_shared<WSGViewport>();
+    QPointer<QQuickItem> compositedSource;
     QRectF sourceRect;
     QRectF targetRect;
 

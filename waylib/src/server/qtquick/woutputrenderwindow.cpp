@@ -213,6 +213,10 @@ public:
     inline void invalidate() {
         delete m_highlight;
         m_highlight = nullptr;
+        // The cursor plane belongs to the physical output and can outlive
+        // this helper when a source becomes a mirror.
+        if (m_hardwareCursorLayer)
+            tryToHardwareCursor(nullptr);
         WOutputHelper::invalidate();
         m_output = nullptr;
         cleanLayerCompositor();
@@ -281,7 +285,6 @@ public:
     // only for render cursor
     QPointer<WOutputBufferRenderer> m_cursorRenderer;
     BufferRendererProxy *m_cursorLayerProxy = nullptr;
-    uint m_hardwareCursorRenderComplete:1 = false;
     // The layer changes in the main scene
     uint layerStateDirty:1 = false;
     // A rendered buffer was not committed: the next commit must present a
@@ -290,6 +293,7 @@ public:
     uint needsFullCommit:1 = false;
     // maybe animator is running, so needs inspect scene
     uint sceneNeedsInspectWhenFrame : 1 = false;
+    const LayerData *m_hardwareCursorLayer = nullptr;
 
     // for compositeLayers: own WSGViewport, not shared with the output renderer
     QPointer<WOutputBufferRenderer> m_layerCompositor;
@@ -621,11 +625,10 @@ void OutputHelper::detachLayer(OutputLayer *layer)
             primary->markFullDamage();
     }
 
-    if (m_cursorLayerProxy && m_cursorLayerProxy->sourceItem() == l->renderer) {
-        // Clear hardware cursor
+    if (m_hardwareCursorLayer == l)
         tryToHardwareCursor(nullptr);
+    if (m_cursorLayerProxy && m_cursorLayerProxy->sourceItem() == l->renderer)
         cleanCursorRender();
-    }
 
     delete l;
 }
@@ -657,6 +660,8 @@ void OutputHelper::cleanLayerCompositor()
     }
 
     if (m_layerCompositor) {
+        if (m_output)
+            WOutputViewportPrivate::get(m_output)->setCompositedSource(nullptr);
         m_layerCompositor->deleteLater();
         m_layerCompositor = nullptr;
     }
@@ -1018,9 +1023,8 @@ WOutputBufferRenderer *OutputHelper::afterRender(bool forceRender)
     if (layers.isEmpty()) {
         cleanLayerCompositor();
         cleanCursorRender();
-        if (m_hardwareCursorRenderComplete) {
+        if (m_hardwareCursorLayer)
             tryToHardwareCursor(nullptr);
-        }
         return bufferRenderer();
     }
 
@@ -1109,7 +1113,7 @@ WOutputBufferRenderer *OutputHelper::afterRender(bool forceRender)
         }
     }
 
-    if (!hasHardwareCursor && m_cursorRenderer) {
+    if (!hasHardwareCursor && m_hardwareCursorLayer) {
         // Clear hardware cursor
         tryToHardwareCursor(nullptr);
         // Don't cleanCursorRender(), maybe will use in next frame
@@ -1224,9 +1228,11 @@ WOutputBufferRenderer *OutputHelper::compositeLayers(const QList<LayerData*> lay
         // stop primary render
         if (bufferRenderer()->currentBuffer())
             bufferRenderer()->endRender();
+        WOutputViewportPrivate::get(m_output)->setCompositedSource(m_layerCompositor);
         return m_layerCompositor;
     }
 
+    WOutputViewportPrivate::get(m_output)->setCompositedSource(nullptr);
     return bufferRenderer();
 }
 
@@ -1275,12 +1281,12 @@ bool OutputHelper::tryToHardwareCursor(const LayerData *layer)
                           ? layer->renderer->lastBuffer()
                           : nullptr;
         if (!buffer) {
-            if (!m_hardwareCursorRenderComplete)
+            if (!m_hardwareCursorLayer)
                 return true;
 
             if (set_cursor)
                 set_cursor(output(), buffer, 0, 0);
-            m_hardwareCursorRenderComplete = false;
+            m_hardwareCursorLayer = nullptr;
             return true;
         }
 
@@ -1397,7 +1403,7 @@ bool OutputHelper::tryToHardwareCursor(const LayerData *layer)
         if (!set_cursor(output(), buffer, hotSpot.x(), hotSpot.y())) {
             break;
         } else {
-            m_hardwareCursorRenderComplete = true;
+            m_hardwareCursorLayer = layer;
             resetGlState();
         }
 
@@ -1628,10 +1634,23 @@ void WOutputRenderWindowPrivate::updateSceneDPR()
 
 void WOutputRenderWindowPrivate::sortOutputs()
 {
-    std::stable_sort(outputs.begin(), outputs.end(),
-                     [] (const OutputHelper *o1, const OutputHelper *o2) {
-        return o2->outputViewport()->depends().contains(o1->outputViewport());
-    });
+    // Direct dependency is not a strict ordering: an unrelated desktop can
+    // sit between a viewer and a rebuilt source. Keep ready outputs stable.
+    QSet<WOutputViewport *> pending;
+    for (auto *helper : std::as_const(outputs))
+        pending.insert(helper->outputViewport());
+
+    for (auto next = outputs.begin(); next != outputs.end(); ++next) {
+        auto ready = std::find_if(next, outputs.end(), [&pending](OutputHelper *helper) {
+            const auto dependencies = helper->outputViewport()->depends();
+            return std::none_of(dependencies.cbegin(), dependencies.cend(),
+                                [&pending](auto *viewport) { return pending.contains(viewport); });
+        });
+        if (ready == outputs.end())
+            break; // Keep the remaining order for cyclic dependencies.
+        pending.remove((*ready)->outputViewport());
+        std::rotate(next, ready, ready + 1);
+    }
 }
 
 void WOutputRenderWindowPrivate::requestInspectScene()
@@ -1853,6 +1872,13 @@ void WOutputRenderWindowPrivate::doRender(OutputHelper *helper, bool doCommit, b
     }
 
     const bool rendered = bufferRenderer && bufferRenderer->currentBuffer();
+    if (rendered && helper->output()->attach_render_locks > 0) {
+        for (auto *viewer : std::as_const(outputs)) {
+            if (viewer->willBeEnabled()
+                && viewer->outputViewport()->depends().contains(helper->outputViewport()))
+                viewer->update();
+        }
+    }
     if (bufferRenderer)
         bufferRenderer->endRender();
 

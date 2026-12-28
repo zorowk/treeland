@@ -8,7 +8,9 @@ import Waylib.Server
 OutputItem {
     id: outputItem
 
-    required property SourceOutput targetOutputItem
+    required property QtObject sourceHead
+    readonly property SourceOutput targetOutputItem: sourceHead?.outputItem instanceof SourceOutput
+                                                      ? sourceHead.outputItem : null
     // Treeland::LogicalOutput wrapper, assigned by the owning logical output.
     property QtObject treelandOutput
     property QtObject outputHead
@@ -28,7 +30,7 @@ OutputItem {
 
         TextureProxy {
             id: proxy
-            sourceItem: sourceScreenViewport
+            sourceItem: sourceScreenViewport?.compositedSource ?? sourceScreenViewport
             // The viewport texture is unrotated. Rotate it once around the
             // center of the fitted area in the target item's logical units.
             rotation: sourceScreenViewport?.rotation ?? 0
@@ -51,7 +53,7 @@ OutputItem {
         id: viewport
 
         anchors.centerIn: parent
-        depends: [sourceScreenViewport]
+        depends: sourceScreenViewport ? [sourceScreenViewport] : []
         devicePixelRatio: outputItem.devicePixelRatio
         input: content
         output: outputItem.output

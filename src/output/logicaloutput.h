@@ -21,6 +21,7 @@
 #include <QString>
 
 #include <optional>
+#include <utility>
 
 Q_MOC_INCLUDE(<woutputitem.h>)
 Q_MOC_INCLUDE("outputconfig.hpp")
@@ -32,8 +33,6 @@ class WOutput;
 class WOutputItem;
 class WOutputViewport;
 class WOutputLayout;
-class WOutputLayer;
-class WQuickTextureProxy;
 class WSeat;
 WAYLIB_SERVER_END_NAMESPACE
 
@@ -162,12 +161,12 @@ Q_SIGNALS:
 
 public Q_SLOTS:
     void enable();
-    void updateOutputHardwareLayers();
     void setOutputColor(qreal brightness,
                         uint32_t colorTemperature,
                         std::function<void(CommitColorResult)> resultCallback = nullptr);
 
 private:
+    void updateSourceSharing();
     void initializeHeadPresentation(OutputHead *head);
 
     friend class OutputManager;

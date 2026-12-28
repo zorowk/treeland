@@ -19,6 +19,7 @@ class WAYLIB_SERVER_EXPORT WOutputViewport : public QQuickItem, public virtual W
 {
     Q_OBJECT
     Q_DECLARE_PRIVATE(WOutputViewport)
+    Q_PROPERTY(QQuickItem* compositedSource READ compositedSource NOTIFY compositedSourceChanged FINAL)
     Q_PROPERTY(QQuickItem* input READ input WRITE setInput NOTIFY inputChanged RESET resetInput FINAL)
     Q_PROPERTY(WOutput* output READ output WRITE setOutput NOTIFY outputChanged REQUIRED)
     Q_PROPERTY(QQuickTransform* viewportTransform READ viewportTransform WRITE setViewportTransform NOTIFY viewportTransformChanged FINAL)
@@ -53,6 +54,8 @@ public:
     WSGTextureProvider *wTextureProvider() const override;
     WOutputRenderWindow *outputRenderWindow() const override;
 
+    // Texture including software layers, even when they require a second pass.
+    QQuickItem *compositedSource();
     QQuickItem *input() const;
     void setInput(QQuickItem *item);
     void resetInput();
@@ -119,6 +122,7 @@ Q_SIGNALS:
     void cacheBufferChanged();
     void colorLoadPolicyChanged();
     void outputRenderInitialized();
+    void compositedSourceChanged();
     void inputChanged();
     void liveChanged();
     void outputChanged();

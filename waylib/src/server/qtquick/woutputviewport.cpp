@@ -106,6 +106,7 @@ void WOutputViewport::invalidate()
         // viewport from the render window. Mark it detached first so slots
         // querying layers during that notification don't look it up again.
         d->attached = false;
+        d->setCompositedSource(nullptr);
         d->outputWindow()->detach(this);
     }
     if (d->output) {
@@ -143,6 +144,20 @@ WSGTextureProvider *WOutputViewport::wTextureProvider() const
 WOutputRenderWindow *WOutputViewport::outputRenderWindow() const
 {
     return qobject_cast<WOutputRenderWindow*>(window());
+}
+
+void WOutputViewportPrivate::setCompositedSource(QQuickItem *source)
+{
+    if (compositedSource == source)
+        return;
+    compositedSource = source;
+    Q_EMIT q_func()->compositedSourceChanged();
+}
+
+QQuickItem *WOutputViewport::compositedSource()
+{
+    W_D(WOutputViewport);
+    return d->compositedSource ? d->compositedSource.data() : this;
 }
 
 QQuickItem *WOutputViewport::input() const

@@ -24,7 +24,6 @@
 #include <woutputlayout.h>
 #include <woutputrenderwindow.h>
 #include <woutputviewport.h>
-#include <wquicktextureproxy.h>
 
 #include <QQmlEngine>
 #include <QQmlComponent>
@@ -32,19 +31,6 @@
 #include <cmath>
 #include <algorithm>
 #include <utility>
-
-namespace {
-std::pair<WOutputViewport *, QQuickItem *> findOutputItemProperties(WOutputItem *item)
-{
-    Q_ASSERT(item);
-    auto *viewport = item->findChild<WOutputViewport *>({}, Qt::FindDirectChildrenOnly);
-    Q_ASSERT(viewport);
-    auto *textureProxy = item->findChild<WQuickTextureProxy *>();
-    Q_ASSERT(textureProxy);
-    return std::make_pair(viewport, textureProxy);
-}
-
-} // namespace
 
 OutputHead::OutputHead(WOutput *output, QObject *parent)
     : QObject(parent)
@@ -135,13 +121,12 @@ void OutputHead::createMirrorItem(OutputHead *proxy)
     QQmlEngine *engine = WaylandServer::instance()->qmlEngine();
     if (!proxy || !engine)
         return;
-    m_presentationSource = proxy;
     m_sourceGeometryConnection = connect(proxy->output(), &WOutput::transformedSizeChanged,
                                          this, &OutputHead::contentGeometryChanged);
     QQmlComponent delegate(engine, "Treeland", "MirrorOutput");
     QObject *obj = delegate.createWithInitialProperties(
         {
-            { "targetOutputItem", QVariant::fromValue(proxy->outputItem()) },
+            { "sourceHead", QVariant::fromValue<QObject *>(proxy) },
             { "treelandOutput", QVariant::fromValue<QObject *>(logicalOutput()) },
             { "outputHead", QVariant::fromValue<QObject *>(this) },
         },
@@ -157,14 +142,6 @@ void OutputHead::createMirrorItem(OutputHead *proxy)
     outputItem->setOutput(output());
     setOutputItem(outputItem);
     obj->setParent(this);
-
-    updateOutputHardwareLayers();
-    if (proxy->screenViewport()) {
-        m_sourceViewportConnection = connect(proxy->screenViewport(),
-                                             &WOutputViewport::hardwareLayersChanged,
-                                             this,
-                                             &OutputHead::updateOutputHardwareLayers);
-    }
 }
 
 bool OutputHead::hasPresentation() const
@@ -174,26 +151,12 @@ bool OutputHead::hasPresentation() const
 
 void OutputHead::resetPresentation()
 {
+    setSharedSource(false);
     disconnect(m_sourceGeometryConnection);
-    if (m_sourceViewportConnection) {
-        disconnect(m_sourceViewportConnection);
-        m_sourceViewportConnection = {};
-    }
-
-    if (m_presentationSource && m_outputViewport
-        && !m_hardwareLayersOfSourceOutput.isEmpty()) {
-        if (auto *window = m_outputViewport->outputRenderWindow()) {
-            for (auto *layer : std::as_const(m_hardwareLayersOfSourceOutput))
-                window->detach(layer, m_outputViewport);
-        }
-    }
-    m_hardwareLayersOfSourceOutput.clear();
-
     if (m_outputViewport)
         m_outputViewport->invalidate();
 
     m_outputViewport = nullptr;
-    m_presentationSource = nullptr;
 
     if (m_item) {
         delete m_item;
@@ -250,7 +213,7 @@ WOutput *OutputHead::output() const
 
 WOutputItem *OutputHead::outputItem() const
 {
-    return m_item;
+    return m_invalidated ? nullptr : m_item;
 }
 
 WOutputViewport *OutputHead::screenViewport() const
@@ -287,11 +250,6 @@ OutputHead *OutputHead::mirrorSource() const
 LogicalOutput *OutputHead::logicalOutput() const
 {
     return m_logicalOutput;
-}
-
-std::pair<WOutputViewport *, QQuickItem *> OutputHead::outputItemProperties() const
-{
-    return findOutputItemProperties(m_item);
 }
 
 double OutputHead::calcPreferredScale(double widthPx, double heightPx, double widthMm, double heightMm)
@@ -755,29 +713,26 @@ OutputHead::ModeResult OutputHead::restoreIndependentMode()
     return result;
 }
 
-void OutputHead::updateOutputHardwareLayers()
+void OutputHead::setSharedSource(bool shared)
 {
-    if (m_invalidated || !m_outputViewport)
+    if (m_sharedSource == shared)
+        return;
+    auto *native = m_woutput.data();
+    if (!native || !native->handle() || (shared && m_invalidated))
         return;
 
-    OutputHead *sourceHead = m_presentationSource;
-    if (!sourceHead || !sourceHead->screenViewport())
-        return;
-
-    auto *viewportPrimary = sourceHead->screenViewport();
-    auto copyOutput = outputItemProperties();
-    const auto layers = viewportPrimary->hardwareLayers();
-    for (auto *layer : layers) {
-        if (m_hardwareLayersOfSourceOutput.removeOne(layer))
-            continue;
-        WaylandServer::instance()->window()->attach(layer,
-                                                    copyOutput.first,
-                                                    viewportPrimary,
-                                                    copyOutput.second);
+    // Own one pair regardless of the number of viewers. Capture and user
+    // cursor settings can hold independent references to the same locks.
+    m_sharedSource = shared;
+    wlr_output_lock_attach_render(native->handle(), shared);
+    wlr_output_lock_software_cursors(native->handle(), shared);
+    // Mark the scene dirty on unlock as well: a frame request alone can
+    // reuse the previous buffer with the software cursor still baked in.
+    if (!m_invalidated && m_outputViewport) {
+        auto *window = m_outputViewport->outputRenderWindow();
+        if (window && window->getOutputHelper(m_outputViewport))
+            window->update(m_outputViewport);
     }
-    for (auto *oldLayer : std::as_const(m_hardwareLayersOfSourceOutput))
-        WaylandServer::instance()->window()->detach(oldLayer, copyOutput.first);
-    m_hardwareLayersOfSourceOutput = layers;
 }
 
 void OutputHead::applyOutputColorConfig()
@@ -1004,21 +959,9 @@ void OutputHead::invalidate()
     if (m_invalidated)
         return;
     m_invalidated = true;
-
+    setSharedSource(false);
     disconnect(m_sourceGeometryConnection);
-    if (m_sourceViewportConnection) {
-        disconnect(m_sourceViewportConnection);
-        m_sourceViewportConnection = {};
-    }
-
-    if (m_presentationSource && m_outputViewport
-        && !m_hardwareLayersOfSourceOutput.isEmpty()) {
-        if (auto *window = m_outputViewport->outputRenderWindow()) {
-            for (auto *layer : std::as_const(m_hardwareLayersOfSourceOutput))
-                window->detach(layer, m_outputViewport);
-        }
-        m_hardwareLayersOfSourceOutput.clear();
-    }
+    Q_EMIT presentationChanged();
 
     if (m_outputViewport)
         m_outputViewport->invalidate();

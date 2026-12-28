@@ -111,8 +111,10 @@ void LogicalOutput::attachHead(OutputHead *head, bool asSource)
 {
     if (!head)
         return;
-    if (!m_heads.contains(head))
+    if (!m_heads.contains(head)) {
         m_heads.append(head);
+        connect(head, &OutputHead::presentationChanged, this, &LogicalOutput::updateSourceSharing);
+    }
     head->setLogicalOutput(this);
 
     if (asSource) {
@@ -206,6 +208,7 @@ OutputHead *LogicalOutput::detachHead(OutputHead *head)
         m_sourceHead = nullptr;
     head->resetPresentation();
     head->setLogicalOutput(nullptr);
+    updateSourceSharing();
     return head;
 }
 
@@ -450,10 +453,15 @@ void LogicalOutput::enable()
         head()->enable();
 }
 
-void LogicalOutput::updateOutputHardwareLayers()
+void LogicalOutput::updateSourceSharing()
 {
-    if (head())
-        head()->updateOutputHardwareLayers();
+    auto *source = sourceHead();
+    const bool shared = source && source->output() && source->hasPresentation()
+        && std::any_of(m_heads.cbegin(), m_heads.cend(), [source](OutputHead *head) {
+               return head != source && head->output() && head->hasPresentation();
+           });
+    for (auto *head : std::as_const(m_heads))
+        head->setSharedSource(shared && head == source);
 }
 
 void LogicalOutput::addSurface(SurfaceWrapper *surface)
