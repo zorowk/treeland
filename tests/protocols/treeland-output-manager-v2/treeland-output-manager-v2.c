@@ -1,6 +1,7 @@
 // Copyright (C) 2026 UnionTech Software Technology Co., Ltd.
 // SPDX-License-Identifier: Apache-2.0 OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
 #include "treeland-output-manager-v2.h"
+#include "treeland-output-group-manager-unstable-v1-client-protocol.h"
 #include "treeland-output-manager-unstable-v2-client-protocol.h"
 #include "treeland-output-uuid-unstable-v1-client-protocol.h"
 #include "server-bridge-api.h"
@@ -457,6 +458,91 @@ static int invalid_output_inert_ignores_commit(struct test_ctx *ctx)
         && !ctx->brightness_received && !ctx->color_temperature_received;
 }
 
+struct copy_events {
+    struct test_ctx *ctx;
+    int mirrored;
+    int removed;
+    int failed;
+};
+
+static void copy_name(void *data, struct treeland_output_group_v1 *group, const char *name)
+{
+    (void)data;
+    (void)group;
+    (void)name;
+}
+
+static void copy_done(void *data, struct treeland_output_group_v1 *group)
+{
+    (void)data;
+    (void)group;
+}
+
+static void copy_state(void *data, struct treeland_output_group_v1 *group,
+                       const char *source, uint32_t count, struct wl_array *mirrors)
+{
+    (void)group;
+    struct copy_events *events = data;
+    const char *uuid = events->ctx->secondary_uuid;
+    events->mirrored = strcmp(source, events->ctx->uuid) == 0 && count == 1
+        && mirrors->size == strlen(uuid) && memcmp(mirrors->data, uuid, mirrors->size) == 0;
+}
+
+static void copy_removed(void *data, struct treeland_output_group_v1 *group)
+{
+    (void)group;
+    ((struct copy_events *)data)->removed++;
+}
+
+static void copy_failed(void *data, struct treeland_output_group_v1 *group,
+                        uint32_t code, const char *uuid)
+{
+    (void)group;
+    (void)code;
+    (void)uuid;
+    ((struct copy_events *)data)->failed++;
+}
+
+static const struct treeland_output_group_v1_listener copy_listener = {
+    .name = copy_name,
+    .done = copy_done,
+    .state = copy_state,
+    .removed = copy_removed,
+    .operation_failed = copy_failed,
+};
+
+static int commit_while_mirrored(struct test_ctx *ctx, uint32_t *before_dissolve)
+{
+    struct treeland_output_group_manager_v1 *manager = client_bind(
+        &ctx->connection, "treeland_output_group_manager_v1",
+        &treeland_output_group_manager_v1_interface, 1);
+    if (!manager)
+        return 0;
+    struct treeland_output_group_v1 *group =
+        treeland_output_group_manager_v1_create_group(manager, ctx->uuid);
+    if (!group) {
+        treeland_output_group_manager_v1_destroy(manager);
+        return 0;
+    }
+    struct copy_events events = { .ctx = ctx };
+    treeland_output_group_v1_add_listener(group, &copy_listener, &events);
+    treeland_output_group_v1_add_output(group, ctx->secondary_uuid);
+    treeland_output_group_v1_commit(group);
+    int ok = wl_display_roundtrip(ctx->display) >= 0 && events.mirrored && !events.failed;
+    if (ok) {
+        ctx->secondary_result_received = 0;
+        treeland_output_picture_control_v2_commit(ctx->secondary_picture_control);
+        ok = wl_display_roundtrip(ctx->display) >= 0 && ctx->secondary_result_received
+            && ctx->secondary_result_value == 0 && ctx->secondary_result_event_count == 2;
+    }
+    *before_dissolve = ctx->connection.global_count;
+    treeland_output_group_v1_dissolve(group);
+    const int rc = wl_display_roundtrip(ctx->display);
+    treeland_output_group_v1_destroy(group);
+    treeland_output_group_manager_v1_destroy(manager);
+    return ok && rc >= 0 && events.removed == 1 && !events.failed;
+}
+
 /* v2: a picture control targeting a mirror output keeps its uuid across
  * entering and leaving copy mode. Leaving copy mode promotes the mirror head
  * into its own logical output while its uuid and config stay alive, so the
@@ -498,22 +584,36 @@ static int commit_after_leaving_copy_mode(struct test_ctx *ctx)
 
     ctx->secondary_brightness_count = 0;
     ctx->secondary_color_temperature_count = 0;
-    int entered = 0;
-    if (!invoke_on_server_thread(protocol_test_enter_copy_mode, &entered) || !entered)
-        return 0;
-    if (wl_display_roundtrip(ctx->display) < 0)
+    uint32_t globals_before = 0;
+    if (!commit_while_mirrored(ctx, &globals_before))
         return 0;
 
-    ctx->secondary_result_received = 0;
-    treeland_output_picture_control_v2_commit(ctx->secondary_picture_control);
-    if (wl_display_roundtrip(ctx->display) < 0 || !ctx->secondary_result_received
-        || ctx->secondary_result_value != 0)
+    /* Re-registration can announce and withdraw a temporary wl_output in
+     * the same roundtrip. Asking for its UUID would disconnect the client. */
+    struct wl_output *restored = NULL;
+    for (uint32_t i = globals_before; i < ctx->connection.global_count; ++i) {
+        const struct client_global *global = &ctx->connection.globals[i];
+        if (!global->removed && strcmp(global->interface, "wl_output") == 0) {
+            restored = client_bind_global(&ctx->connection, global->name, &wl_output_interface, 1);
+            break;
+        }
+    }
+    if (!restored)
         return 0;
-
-    int left = 0;
-    if (!invoke_on_server_thread(protocol_test_leave_copy_mode, &left) || !left)
+    struct treeland_output_uuid_v1 *id =
+        treeland_output_uuid_manager_v1_get_uuid(ctx->uuid_manager, restored);
+    if (!id) {
+        wl_output_destroy(restored);
         return 0;
-    if (wl_display_roundtrip(ctx->display) < 0)
+    }
+    char original[sizeof(ctx->secondary_uuid)];
+    snprintf(original, sizeof(original), "%s", ctx->secondary_uuid);
+    ctx->secondary_uuid_received = 0;
+    treeland_output_uuid_v1_add_listener(id, &secondary_output_uuid_listener, ctx);
+    const int rc = wl_display_roundtrip(ctx->display);
+    treeland_output_uuid_v1_destroy(id);
+    wl_output_destroy(restored);
+    if (rc < 0 || !ctx->secondary_uuid_received || strcmp(original, ctx->secondary_uuid) != 0)
         return 0;
 
     /* Only the desktop changed. The same physical control stays attached. */
@@ -525,7 +625,20 @@ static int commit_after_leaving_copy_mode(struct test_ctx *ctx)
     treeland_output_picture_control_v2_commit(ctx->secondary_picture_control);
     if (wl_display_roundtrip(ctx->display) < 0)
         return 0;
-    return ctx->secondary_result_received && ctx->secondary_result_value == 0; /* success */
+    if (!ctx->secondary_result_received || ctx->secondary_result_value != 0
+        || ctx->secondary_result_event_count != 3)
+        return 0;
+
+    // A rejected request must leave this connection usable for the same device.
+    if (!set_primary_output_unknown_failed(ctx))
+        return 0;
+    ctx->primary_output_received = 0;
+    ctx->primary_output_failed_received = 0;
+    treeland_output_manager_v2_set_primary_output(ctx->manager, original);
+    if (wl_display_roundtrip(ctx->display) < 0 || !ctx->primary_output_received
+        || ctx->primary_output_failed_received || strcmp(ctx->primary_output_uuid, original) != 0)
+        return 0;
+    return set_primary_output_valid(ctx);
 }
 
 /* v2: commit with no pending changes succeeds (commit_result.success == 0). */
@@ -623,9 +736,10 @@ int protocol_test_run(const char *socket_name)
         const int result = test_add(&ctx, cases[i].name);
         if (!cases[i].run(&ctx))
             test_fail(&ctx, result, "assertion failed");
-        if (!cases[i].expect_disconnect
-            && wl_display_roundtrip(ctx.display) < 0)
+        if (!cases[i].expect_disconnect && wl_display_roundtrip(ctx.display) < 0) {
             test_fail(&ctx, result, "Wayland connection failed");
+            break;
+        }
     }
 
     test_cleanup(&ctx);

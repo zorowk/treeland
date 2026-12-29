@@ -51,11 +51,11 @@ output_group_server_state readState(WaylandServer *server)
             continue;
         auto *owner = qobject_cast<LogicalOutput *>(head->logicalOutput());
         snprintf(state.uuids[i], OUTPUT_GROUP_TEST_MAX_NAME, "%s", head->uuid().toUtf8().constData());
-        snprintf(state.names[i], OUTPUT_GROUP_TEST_MAX_NAME, "%s", head->output()->name().toUtf8().constData());
         state.is_enabled[i] = head->output()->isEnabled() ? 1 : 0;
         state.width[i] = head->output()->size().width();
         state.height[i] = head->output()->size().height();
         state.scale[i] = head->output()->scale();
+        state.active[i] = head->active();
         const auto saved = outputConfigPosition(head->config());
         state.saved_x[i] = saved.x();
         state.saved_y[i] = saved.y();

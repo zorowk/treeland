@@ -110,6 +110,7 @@ public:
                                     qlonglong lastSetSourceTime) override;
     void applyOutputGroups() override;
 
+    OutputHead *outputHeadFor(WAYLIB_SERVER_NAMESPACE::WOutput *output) const;
     OutputHead *outputHeadByUuid(const QString &uuid) const;
     void setPrimaryHead(OutputHead *head);
     LogicalOutput *findOutputByUuid(const QString &uuid) const;
@@ -177,7 +178,6 @@ private:
 
     OutputHead *createHead(WAYLIB_SERVER_NAMESPACE::WOutput *output);
     LogicalOutput *createNormalOutput(OutputHead *head);
-    OutputHead *outputHeadFor(WAYLIB_SERVER_NAMESPACE::WOutput *output) const;
     OutputHead *outputHeadById(const QString &id) const;
     QList<OutputHead *> outputHeads() const;
     void registerOutput(LogicalOutput *output, bool addToLayout);

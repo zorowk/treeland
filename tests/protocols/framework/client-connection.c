@@ -74,9 +74,16 @@ static void registry_global(void *data, struct wl_registry *registry, uint32_t n
 
 static void registry_global_remove(void *data, struct wl_registry *registry, uint32_t name)
 {
-    (void)data;
     (void)registry;
-    (void)name;
+    struct client_connection *connection = data;
+    // Keep indices stable for clients that snapshot global_count before a request.
+    for (uint32_t i = connection->global_count; i > 0; --i) {
+        struct client_global *global = &connection->globals[i - 1];
+        if (global->name == name) {
+            global->removed = 1;
+            break;
+        }
+    }
 }
 
 static const struct wl_registry_listener registry_listener = {

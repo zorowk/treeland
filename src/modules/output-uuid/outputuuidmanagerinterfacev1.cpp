@@ -4,7 +4,8 @@
 #include "outputuuidmanagerinterfacev1.h"
 
 #include "core/waylandserver.h"
-#include "output/logicaloutput.h"
+#include "output/outputhead.h"
+#include "output/outputmanager.h"
 #include "qwayland-server-treeland-output-uuid-unstable-v1.h"
 #include "qwayland-server-treeland-output-uuid-head-unstable-v1.h"
 
@@ -68,8 +69,9 @@ protected:
             return;
         }
 
-        auto *o = WaylandServer::instance()->getOutput(WOutput::fromHandle(wlr_o));
-        if (!o) {
+        auto *physical = WaylandServer::instance()->outputHardware()->outputHeadFor(
+            WOutput::fromHandle(wlr_o));
+        if (!physical) {
             wl_resource_post_error(resource->handle,
                                    WL_DISPLAY_ERROR_INVALID_OBJECT,
                                    "Output not found");
@@ -85,7 +87,7 @@ protected:
             return;
         }
 
-        new OutputUuidV1(objRes, o->uuid()); // sends uuid during construction
+        new OutputUuidV1(objRes, physical->uuid()); // sends uuid during construction
     }
 };
 
@@ -124,9 +126,9 @@ protected:
             return;
         }
 
-        auto *o = WaylandServer::instance()->getOutput(
+        auto *physical = WaylandServer::instance()->outputHardware()->outputHeadFor(
             WOutput::fromHandle(headObj->state.output));
-        if (!o) {
+        if (!physical) {
             wl_resource_post_error(resource->handle,
                                    WL_DISPLAY_ERROR_INVALID_OBJECT,
                                    "Output not found");
@@ -142,7 +144,7 @@ protected:
             return;
         }
 
-        new OutputUuidV1(objRes, o->uuid()); // sends uuid during construction
+        new OutputUuidV1(objRes, physical->uuid()); // sends uuid during construction
     }
 };
 

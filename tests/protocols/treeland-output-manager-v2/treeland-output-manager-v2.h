@@ -11,8 +11,6 @@ int protocol_test_run(const char *socket_name);
 
 // Runs on the compositor thread via invoke_on_server_thread().
 void protocol_test_disable_output(void);
-void protocol_test_enter_copy_mode(void *data);
-void protocol_test_leave_copy_mode(void *data);
 
 #include "client-connection.h"
 

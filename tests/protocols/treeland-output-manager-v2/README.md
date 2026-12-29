@@ -22,7 +22,8 @@
 | 未知 uuid | 用未知 uuid 请求 `get_picture_control` | 对象仍创建，但**无需 commit** 即收到 `result=invalid_output(3)`，且**无**初始 `brightness`/`color_temperature`；连接保持 |
 | 失效后提交 | 已收到 `invalid_output` 的对象再 `commit`（含 `set_*` + `commit`） | 不再有任何事件（`result_event_count` 不变），连接保持，仅 `destroy` 有效 |
 | 提交（无变更） | `commit` 且无 pending 值 | `result` 事件值为 `success`(0) |
-| 退出 copy mode 后提交 | 针对副输出创建 picture control，经 `Copy` 再退回 `Extension` 后对其 `commit` | 复制期间和退出后均不重复下发初始亮度/色温，且 `commit` 返回 `success`(0) 而非 `invalid_output`(3) |
+| 跨组配置 | C 客户端创建组、添加副屏、解散组，持有同一个 picture control | 独立、复制、解组三次提交均返回 success，后两次不重复下发初始亮度或色温 |
+| 解组后的身份和错误恢复 | 对重新发布的 wl_output 请求 UUID，发送未知 UUID 和副屏主屏请求，再恢复原主屏 | UUID 与分组前一致，收到非致命 primary_output_failed 后同连接仍可收到正确的 primary_output |
 | 设置越界色温 | `set_color_temperature(500)` | 立即引发致命协议错误 `error.invalid_color_temperature`(0)，连接断开，无 `result` 事件 |
 
 ## 生产结果

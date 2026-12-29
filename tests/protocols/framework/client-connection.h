@@ -43,6 +43,7 @@ struct client_global {
     uint32_t name;
     uint32_t version;
     char interface[CLIENT_CONNECTION_MAX_INTERFACE_NAME];
+    int removed;
 };
 
 struct client_connection {

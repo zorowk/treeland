@@ -10,6 +10,7 @@
 #include <stdio.h>
 
 extern void output_power_read_server_state(void *data);
+extern void output_power_unplug(void *data);
 
 struct power_events {
     int mode_count;
@@ -67,7 +68,14 @@ static int invalid_mode_disconnects(const char *socket_name)
         goto done;
 
     zwlr_output_power_v1_set_mode(power, 2);
-    result = wl_display_roundtrip(connection.display) < 0 ? 0 : 1;
+    if (wl_display_roundtrip(connection.display) < 0) {
+        const struct wl_interface *interface = NULL;
+        uint32_t id = 0;
+        const uint32_t error = wl_display_get_protocol_error(connection.display, &interface, &id);
+        if (interface == &zwlr_output_power_v1_interface
+            && error == ZWLR_OUTPUT_POWER_V1_ERROR_INVALID_MODE)
+            result = 0;
+    }
 
 done:
     client_disconnect(&connection);
@@ -86,6 +94,9 @@ int protocol_test_run(const char *socket_name)
     struct output_power_server_state state;
     int result = 1;
     int stage = 0;
+
+    if (invalid_mode_disconnects(socket_name))
+        return 1;
 
     if (!client_connect(&connection, socket_name))
         return 1;
@@ -123,7 +134,7 @@ int protocol_test_run(const char *socket_name)
     if (wl_display_roundtrip(connection.display) < 0 || events.mode_count != 2
         || events.last_mode != ZWLR_OUTPUT_POWER_V1_MODE_OFF || events.failed_count
         || !read_server_state(&state) || state.output_count != 1 || state.enabled
-        || !state.active || !state.in_layout)
+        || !state.active || !state.layout_member)
         goto done;
 
     zwlr_output_power_v1_set_mode(power, ZWLR_OUTPUT_POWER_V1_MODE_ON);
@@ -131,7 +142,13 @@ int protocol_test_run(const char *socket_name)
     if (wl_display_roundtrip(connection.display) < 0 || events.mode_count != 3
         || events.last_mode != ZWLR_OUTPUT_POWER_V1_MODE_ON || events.failed_count
         || !read_server_state(&state) || state.output_count != 1 || !state.enabled
-        || !state.active || !state.in_layout)
+        || !state.active || !state.layout_member)
+        goto done;
+
+    stage = 5;
+    if (!invoke_on_server_thread(output_power_unplug, NULL)
+        || wl_display_roundtrip(connection.display) < 0 || events.failed_count != 1
+        || events.mode_count != 3 || !read_server_state(&state) || state.output_count != 0)
         goto done;
 
     zwlr_output_power_v1_destroy(power);
@@ -139,7 +156,7 @@ int protocol_test_run(const char *socket_name)
     wl_output_destroy(output);
     output = NULL;
     client_disconnect(&connection);
-    return invalid_mode_disconnects(socket_name);
+    return 0;
 
 done:
     if (result) {
@@ -148,7 +165,7 @@ done:
                 "wlr-output-power failure at stage %d: events=(mode=%d last=%u failed=%d second-mode=%d second-failed=%d) server=(outputs=%d enabled=%d active=%d in-layout=%d)\n",
                 stage, events.mode_count, events.last_mode, events.failed_count,
                 second_events.mode_count, second_events.failed_count,
-                state.output_count, state.enabled, state.active, state.in_layout);
+                state.output_count, state.enabled, state.active, state.layout_member);
     }
     if (second_power)
         zwlr_output_power_v1_destroy(second_power);

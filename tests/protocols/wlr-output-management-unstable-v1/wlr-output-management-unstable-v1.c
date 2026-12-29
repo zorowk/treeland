@@ -1283,6 +1283,22 @@ int protocol_test_run(const char *socket_name)
         goto done;
 
     stage = 12;
+    for (int transform = WL_OUTPUT_TRANSFORM_FLIPPED;
+         transform <= WL_OUTPUT_TRANSFORM_FLIPPED_270; ++transform) {
+        configuration = create_enabled_configuration(manager, &events, 0, 0, transform,
+                                                     wl_fixed_from_int(1));
+        if (!configuration)
+            goto done;
+        const int failures = events.configuration_failed_count;
+        zwlr_output_configuration_v1_test(configuration);
+        const int rc = wl_display_roundtrip(connection.display);
+        zwlr_output_configuration_v1_destroy(configuration);
+        if (rc < 0 || events.configuration_failed_count != failures + 1
+            || events.configuration_succeeded_count != 4 || events.configuration_cancelled_count)
+            goto done;
+    }
+
+    stage = 13;
     zwlr_output_manager_v1_stop(manager);
     if (wl_display_roundtrip(connection.display) < 0 || events.manager_finished_count != 1)
         goto done;

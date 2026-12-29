@@ -3,11 +3,13 @@
 
 #include "core/rootsurfacecontainer.h"
 #include "output/logicaloutput.h"
+#include "output/outputhead.h"
 #include "core/waylandserver.h"
 #include "wlr-output-power-management-unstable-v1.h"
 
 #include <woutput.h>
 #include <woutputlayout.h>
+#include <wlr_all.h>
 
 void protocol_test_setup(WaylandServer *)
 {
@@ -17,16 +19,22 @@ extern "C" void output_power_read_server_state(void *data)
 {
     output_power_server_state state {};
     auto *root = WaylandServer::instance()->rootSurfaceContainer();
-    auto *layout = root->outputLayout();
     const auto outputs = root->outputs();
     state.output_count = outputs.size();
     if (!outputs.isEmpty()) {
-        LogicalOutput *output = outputs.constFirst();
-        state.enabled = output->output()->isEnabled();
-        // DPMS is a power operation, not a topology one: the head keeps its place
-        // in the desktop, so the request must leave both of these alone.
-        state.active = output->isActive();
-        state.in_layout = layout && layout->outputs().contains(output->output());
+        auto *head = outputs.constFirst()->sourceHead();
+        if (head && head->output()) {
+            state.enabled = head->output()->isEnabled();
+            state.active = head->active();
+            state.layout_member = root->outputLayout()->outputs().contains(head->output());
+        }
     }
     *static_cast<output_power_server_state *>(data) = state;
+}
+
+extern "C" void output_power_unplug(void *)
+{
+    const auto outputs = WaylandServer::instance()->rootSurfaceContainer()->outputs();
+    if (outputs.size() == 1 && outputs.first()->output())
+        wlr_output_destroy(outputs.first()->output()->handle());
 }

@@ -41,6 +41,7 @@ struct output_group_server_state {
     int width[OUTPUT_GROUP_TEST_MAX_OUTPUTS];
     int height[OUTPUT_GROUP_TEST_MAX_OUTPUTS];
     float scale[OUTPUT_GROUP_TEST_MAX_OUTPUTS];
+    int active[OUTPUT_GROUP_TEST_MAX_OUTPUTS];
     int is_source[OUTPUT_GROUP_TEST_MAX_OUTPUTS];
     int is_copy[OUTPUT_GROUP_TEST_MAX_OUTPUTS];
     int proxy_index[OUTPUT_GROUP_TEST_MAX_OUTPUTS];
@@ -48,7 +49,6 @@ struct output_group_server_state {
     int saved_y[OUTPUT_GROUP_TEST_MAX_OUTPUTS];
     int has_position[OUTPUT_GROUP_TEST_MAX_OUTPUTS];
     char uuids[OUTPUT_GROUP_TEST_MAX_OUTPUTS][OUTPUT_GROUP_TEST_MAX_NAME];
-    char names[OUTPUT_GROUP_TEST_MAX_OUTPUTS][OUTPUT_GROUP_TEST_MAX_NAME];
     char group_names[OUTPUT_GROUP_TEST_MAX_TEXT];
     char group_sources[OUTPUT_GROUP_TEST_MAX_TEXT];
 };

@@ -6,6 +6,10 @@
 #include "treeland-output-group-manager-unstable-v1-client-protocol.h"
 #include "wlr-output-management-unstable-v1-client-protocol.h"
 
+#include "treeland-output-uuid-unstable-v1-client-protocol.h"
+#include "treeland-output-uuid-head-unstable-v1-client-protocol.h"
+#include "wlr-output-power-management-unstable-v1-client-protocol.h"
+
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,7 +29,9 @@ struct head_slot {
     struct zwlr_output_mode_v1 *mode;
     char name[64];
     int enabled;
+    char uuid[64];
     int positioned;
+    int position_order;
     int32_t x;
     int32_t y;
 };
@@ -77,6 +83,16 @@ struct test_ctx {
     struct head_slot *headSlots[MAX_HEADS];
     int headCount;
     int headsDone;
+    int event_order;
+    int done_order;
+    int before_order;
+    uint32_t before_serial;
+    struct treeland_output_uuid_head_manager_v1 *uuidHeads;
+    struct zwlr_output_power_v1 *mirrorPower;
+    int power_failed;
+    int power_count;
+    int power_before;
+    uint32_t power_mode;
     uint32_t wlrSerial;
     struct zwlr_output_configuration_v1 *configuration;
     int configurationSucceeded;
@@ -169,6 +185,7 @@ static void group_state_event(void *data,
     (void)obj;
     struct group_proxy *proxy = data;
     proxy->state_count++;
+    printf("group %s state source=%s mirrors=%u\n", proxy->name, source, count);
     snprintf(proxy->source, sizeof(proxy->source), "%s", source ? source : "");
     proxy->mirror_count = (int)count;
     for (int i = 0; i < MAX_MIRRORS; ++i)
@@ -320,6 +337,8 @@ static void head_position_event(void *data, struct zwlr_output_head_v1 *head, in
     (void)head;
     struct head_slot *slot = data;
     slot->positioned = 1;
+    slot->position_order = ++slot->ctx->event_order;
+    printf("%d position %s (%d,%d)\n", slot->position_order, slot->name, x, y);
     slot->x = x;
     slot->y = y;
 }
@@ -409,7 +428,9 @@ static void wlr_manager_done(void *data, struct zwlr_output_manager_v1 *manager,
     (void)manager;
     struct test_ctx *ctx = data;
     ctx->wlrSerial = serial;
-    ctx->headsDone = 1;
+    ctx->headsDone++;
+    ctx->done_order = ++ctx->event_order;
+    printf("%d done serial=%u\n", ctx->done_order, serial);
 }
 
 static void wlr_manager_finished(void *data, struct zwlr_output_manager_v1 *manager)
@@ -450,16 +471,8 @@ static const struct zwlr_output_configuration_v1_listener configuration_listener
 
 static struct head_slot *head_for_uuid(struct test_ctx *ctx, const char *uuid)
 {
-    const char *name = NULL;
-    for (int i = 0; i < ctx->server.output_count; ++i) {
-        if (strcmp(ctx->server.uuids[i], uuid) == 0)
-            name = ctx->server.names[i];
-    }
-    if (!name)
-        return NULL;
-
     for (int i = 0; i < ctx->headCount; ++i) {
-        if (ctx->headSlots[i] && strcmp(ctx->headSlots[i]->name, name) == 0)
+        if (strcmp(ctx->headSlots[i]->uuid, uuid) == 0)
             return ctx->headSlots[i];
     }
     return NULL;
@@ -506,7 +519,9 @@ static int connect_client(struct test_ctx *ctx, const char *socket_name)
     if (ctx->wlrManager)
         zwlr_output_manager_v1_add_listener(ctx->wlrManager, &wlr_manager_listener, ctx);
 
-    return ctx->manager != NULL;
+    ctx->uuidHeads = client_bind(&ctx->connection, "treeland_output_uuid_head_manager_v1",
+                                 &treeland_output_uuid_head_manager_v1_interface, 1);
+    return ctx->manager && ctx->wlrManager && ctx->uuidHeads;
 }
 
 static int has_legacy_global(struct test_ctx *ctx)
@@ -527,6 +542,146 @@ struct test_case {
     int (*verify)(struct test_ctx *ctx);
 };
 
+static void uuid_event(void *data, struct treeland_output_uuid_v1 *object, const char *uuid)
+{
+    (void)object;
+    snprintf(data, 64, "%s", uuid);
+}
+
+static const struct treeland_output_uuid_v1_listener uuid_listener = { .uuid = uuid_event };
+
+static int read_head_uuid(struct test_ctx *ctx, const struct head_slot *slot, char uuid[64])
+{
+    struct treeland_output_uuid_v1 *id =
+        treeland_output_uuid_head_manager_v1_get_uuid(ctx->uuidHeads, slot->head);
+    if (!id)
+        return 0;
+    treeland_output_uuid_v1_add_listener(id, &uuid_listener, uuid);
+    const int rc = wl_display_roundtrip(ctx->connection.display);
+    treeland_output_uuid_v1_destroy(id);
+    return rc >= 0 && uuid[0];
+}
+
+static void power_mode_event(void *data, struct zwlr_output_power_v1 *power, uint32_t mode)
+{
+    (void)power;
+    struct test_ctx *ctx = data;
+    ctx->power_count++;
+    ctx->power_mode = mode;
+}
+
+static void power_failed_event(void *data, struct zwlr_output_power_v1 *power)
+{
+    (void)power;
+    ((struct test_ctx *)data)->power_failed++;
+}
+
+static const struct zwlr_output_power_v1_listener power_listener = {
+    .mode = power_mode_event,
+    .failed = power_failed_event,
+};
+
+// Capture the physical identities while all four wl_output globals are live.
+static int bind_physical_outputs(struct test_ctx *ctx)
+{
+    struct treeland_output_uuid_manager_v1 *ids = client_bind(
+        &ctx->connection, "treeland_output_uuid_manager_v1",
+        &treeland_output_uuid_manager_v1_interface, 1);
+    struct zwlr_output_power_manager_v1 *power = client_bind(
+        &ctx->connection, "zwlr_output_power_manager_v1", &zwlr_output_power_manager_v1_interface, 1);
+    if (!ids || !power)
+        return 0;
+
+    int n = 0;
+    for (uint32_t i = 0; i < ctx->connection.global_count && n < MAX_HEADS; ++i) {
+        const struct client_global *global = &ctx->connection.globals[i];
+        if (strcmp(global->interface, "wl_output") != 0)
+            continue;
+        struct wl_output *output = client_bind_global(&ctx->connection, global->name,
+                                                      &wl_output_interface, 1);
+        if (!output)
+            return 0;
+        struct treeland_output_uuid_v1 *id = treeland_output_uuid_manager_v1_get_uuid(ids, output);
+        if (!id)
+            return 0;
+        treeland_output_uuid_v1_add_listener(id, &uuid_listener, ctx->uuid[n]);
+        if (n == 1) {
+            ctx->mirrorPower = zwlr_output_power_manager_v1_get_output_power(power, output);
+            if (!ctx->mirrorPower)
+                return 0;
+            zwlr_output_power_v1_add_listener(ctx->mirrorPower, &power_listener, ctx);
+        }
+        const int rc = wl_display_roundtrip(ctx->connection.display);
+        treeland_output_uuid_v1_destroy(id);
+        wl_output_destroy(output);
+        if (rc < 0 || !ctx->uuid[n][0])
+            return 0;
+        ++n;
+    }
+    treeland_output_uuid_manager_v1_destroy(ids);
+    zwlr_output_power_manager_v1_destroy(power);
+    if (ctx->headCount != MAX_HEADS)
+        return 0;
+    for (int i = 0; i < ctx->headCount; ++i) {
+        struct head_slot *slot = ctx->headSlots[i];
+        if (!read_head_uuid(ctx, slot, slot->uuid))
+            return 0;
+    }
+    for (int i = 0; i < n; ++i) {
+        if (!head_for_uuid(ctx, ctx->uuid[i]))
+            return 0;
+    }
+    return n == MAX_HEADS && ctx->power_count == 1 && !ctx->power_failed
+        && ctx->power_mode == ZWLR_OUTPUT_POWER_V1_MODE_ON;
+}
+
+static int begin_group_change(struct test_ctx *ctx, int a, int b)
+{
+    if (wl_display_roundtrip(ctx->connection.display) < 0 || !read_server_state(ctx))
+        return 0;
+    const struct head_slot *left = head_for_uuid(ctx, ctx->uuid[a]);
+    const struct head_slot *right = head_for_uuid(ctx, ctx->uuid[b]);
+    if (!left || !right || !left->positioned || !right->positioned || !ctx->headsDone)
+        return 0;
+    ctx->before_order = ctx->event_order;
+    ctx->before_serial = ctx->wlrSerial;
+    printf("before group change serial=%u %s=(%d,%d) %s=(%d,%d)\n",
+           ctx->before_serial, left->name, left->x, left->y, right->name, right->x, right->y);
+    ctx->source_x = left->x;
+    ctx->source_y = left->y;
+    return 1;
+}
+
+static int check_group_positions(struct test_ctx *ctx, int a, int b, int joining)
+{
+    // Publication is queued on the server. No output configuration request
+    // may be used to flush a missing group notification.
+    if (!read_server_state(ctx) || wl_display_roundtrip(ctx->connection.display) < 0)
+        return 0;
+    const struct head_slot *left = head_for_uuid(ctx, ctx->uuid[a]);
+    const struct head_slot *right = head_for_uuid(ctx, ctx->uuid[b]);
+    if (!left || !right || !left->enabled || !right->enabled
+        || left->x != right->x || left->y != right->y
+        || left->position_order >= ctx->done_order || right->position_order >= ctx->done_order)
+        return 0;
+    if (joining && left->position_order <= ctx->before_order
+        && right->position_order <= ctx->before_order)
+        return 0;
+    // Exchanging roles at the same position can leave all wlr fields unchanged.
+    if (!joining && (left->x != ctx->source_x || left->y != ctx->source_y))
+        return 0;
+    if (ctx->done_order > ctx->before_order && ctx->wlrSerial == ctx->before_serial)
+        return 0;
+
+    for (int i = a; i <= b; ++i) {
+        const struct head_slot *slot = head_for_uuid(ctx, ctx->uuid[i]);
+        char uuid[64] = { 0 };
+        if (!read_head_uuid(ctx, slot, uuid) || strcmp(uuid, ctx->uuid[i]) != 0)
+            return 0;
+    }
+    return 1;
+}
+
 static int bind_verify(struct test_ctx *ctx)
 {
     return ctx->groups_done_count == 1 && ctx->group_added_count == 0
@@ -538,11 +693,8 @@ static int run_create_first(struct test_ctx *ctx)
     const int readOk = read_server_state(ctx);
     if (!readOk || ctx->server.output_count != 4)
         return 0;
-    for (int i = 0; i < ctx->server.output_count; ++i) {
-        if (!ctx->server.uuids[i][0])
-            return 0;
-        snprintf(ctx->uuid[i], sizeof(ctx->uuid[i]), "%s", ctx->server.uuids[i]);
-    }
+    if (!bind_physical_outputs(ctx))
+        return 0;
     ctx->first.obj = treeland_output_group_manager_v1_create_group(ctx->manager, ctx->uuid[0]);
     attach_listener(&ctx->first);
     return ctx->first.obj != NULL;
@@ -558,6 +710,8 @@ static int create_first_verify(struct test_ctx *ctx)
 
 static int run_first_add_mirror(struct test_ctx *ctx)
 {
+    if (!begin_group_change(ctx, 0, 1))
+        return 0;
     ctx->first.state_count_at = ctx->first.state_count;
     treeland_output_group_v1_add_output(ctx->first.obj, ctx->uuid[1]);
     treeland_output_group_v1_commit(ctx->first.obj);
@@ -566,6 +720,8 @@ static int run_first_add_mirror(struct test_ctx *ctx)
 
 static int first_add_mirror_verify(struct test_ctx *ctx)
 {
+    if (!check_group_positions(ctx, 0, 1, 1))
+        return 0;
     const struct group_proxy *p = &ctx->first;
     if (!read_server_state(ctx))
         return 0;
@@ -598,6 +754,8 @@ static int create_second_verify(struct test_ctx *ctx)
 
 static int run_second_add_mirror(struct test_ctx *ctx)
 {
+    if (!begin_group_change(ctx, 2, 3))
+        return 0;
     ctx->first.state_count_at = ctx->first.state_count;
     ctx->second.state_count_at = ctx->second.state_count;
     treeland_output_group_v1_add_output(ctx->second.obj, ctx->uuid[3]);
@@ -607,6 +765,8 @@ static int run_second_add_mirror(struct test_ctx *ctx)
 
 static int second_add_mirror_verify(struct test_ctx *ctx)
 {
+    if (!check_group_positions(ctx, 2, 3, 1))
+        return 0;
     const struct group_proxy *p = &ctx->second;
     if (!read_server_state(ctx))
         return 0;
@@ -623,6 +783,25 @@ static int second_add_mirror_verify(struct test_ctx *ctx)
         && ctx->server.is_copy[secondMirror]
         && ctx->server.proxy_index[secondMirror] == secondSource
         && ctx->server.group_count == 2;
+}
+
+static int swap_second_source(struct test_ctx *ctx)
+{
+    if (!begin_group_change(ctx, 2, 3))
+        return 0;
+    ctx->second.state_count_at = ctx->second.state_count;
+    treeland_output_group_v1_set_source(ctx->second.obj, ctx->uuid[3]);
+    treeland_output_group_v1_commit(ctx->second.obj);
+    return 1;
+}
+
+static int swap_second_verify(struct test_ctx *ctx)
+{
+    const struct group_proxy *p = &ctx->second;
+    return check_group_positions(ctx, 2, 3, 0)
+        && p->state_count == p->state_count_at + 1 && !p->failure_count
+        && strcmp(p->source, ctx->uuid[3]) == 0 && p->mirror_count == 1
+        && strcmp(p->mirrors[0], ctx->uuid[2]) == 0;
 }
 
 static int run_dissolve_second(struct test_ctx *ctx)
@@ -722,6 +901,9 @@ static int invalid_name_non_fatal_verify(struct test_ctx *ctx)
 // later claimed by source_in_use via set_source.
 static int run_create_empty_source(struct test_ctx *ctx)
 {
+    if (ctx->second.obj)
+        treeland_output_group_v1_destroy(ctx->second.obj);
+    ctx->second = (struct group_proxy) { 0 };
     ctx->second.obj = treeland_output_group_manager_v1_create_group(ctx->manager, "");
     attach_listener(&ctx->second);
     if (!ctx->second.obj)
@@ -884,8 +1066,7 @@ static int prepare_mirror_case_verify(struct test_ctx *ctx)
         && strcmp(p->mirrors[0], ctx->uuid[1]) == 0;
 }
 
-// Switching an output off (DPMS / single-output display) must not bring it
-// back to life when the compositor reconciles the groups.
+// A user-disabled output must stay disabled when groups are reconciled.
 static int run_mirror_off(struct test_ctx *ctx)
 {
     ctx->first.state_count_at = ctx->first.state_count;
@@ -1086,6 +1267,9 @@ static int run_output_management_disable_mirror(struct test_ctx *ctx)
     if (!configuration)
         return 0;
     zwlr_output_configuration_v1_add_listener(configuration, &configuration_listener, ctx);
+    ctx->configurationSucceeded = 0;
+    ctx->configurationFailed = 0;
+    ctx->power_before = ctx->power_count;
     zwlr_output_configuration_v1_disable_head(configuration, slot->head);
 
     ctx->first.state_count_at = ctx->first.state_count;
@@ -1124,7 +1308,20 @@ static int output_management_disable_mirror_verify(struct test_ctx *ctx)
         const int mirrorIndex = find_output(&ctx->server, ctx->uuid[1]);
         if (mirrorIndex >= 0 && !ctx->server.is_enabled[mirrorIndex]
             && ctx->first.mirror_count == 0 && slot && slot->enabled == 0) {
-            return 1;
+            if (!ctx->mirrorPower || ctx->power_failed || ctx->power_count <= ctx->power_before
+                || ctx->power_mode != ZWLR_OUTPUT_POWER_V1_MODE_OFF)
+                return 0;
+            char uuid[64] = { 0 };
+            if (!read_head_uuid(ctx, slot, uuid) || strcmp(uuid, ctx->uuid[1]) != 0)
+                return 0;
+            const int count = ctx->power_count;
+            zwlr_output_power_v1_set_mode(ctx->mirrorPower, ZWLR_OUTPUT_POWER_V1_MODE_ON);
+            if (wl_display_roundtrip(ctx->connection.display) < 0 || !read_server_state(ctx))
+                return 0;
+            const int index = find_output(&ctx->server, ctx->uuid[1]);
+            return index >= 0 && !ctx->server.active[index]
+                && !ctx->server.is_enabled[index] && !slot->enabled
+                && !ctx->power_failed && ctx->power_count == count;
         }
     }
 
@@ -1192,6 +1389,7 @@ static const struct test_case cases[] = {
     { "group.first.add_output", run_first_add_mirror, first_add_mirror_verify },
     { "group.create.second", run_create_second, create_second_verify },
     { "group.second.add_output.two_groups_independent", run_second_add_mirror, second_add_mirror_verify },
+    { "group.second.swap_source.positions_and_uuid", swap_second_source, swap_second_verify },
     { "group.dissolve.second.other_group_unaffected", run_dissolve_second, dissolve_second_verify },
     { "group.add_output.duplicate", run_duplicate_mirror, duplicate_mirror_verify },
     { "group.set_source.invalid_output", run_invalid_output, invalid_output_verify },
@@ -1273,8 +1471,14 @@ void test_cleanup(struct test_ctx *ctx)
         treeland_output_group_v1_destroy(ctx->invalid.obj);
     if (ctx->promotion.obj)
         treeland_output_group_v1_destroy(ctx->promotion.obj);
+    if (ctx->queued.obj)
+        treeland_output_group_v1_destroy(ctx->queued.obj);
     if (ctx->configuration)
         zwlr_output_configuration_v1_destroy(ctx->configuration);
+    if (ctx->mirrorPower)
+        zwlr_output_power_v1_destroy(ctx->mirrorPower);
+    if (ctx->uuidHeads)
+        treeland_output_uuid_head_manager_v1_destroy(ctx->uuidHeads);
     if (ctx->wlrManager)
         zwlr_output_manager_v1_destroy(ctx->wlrManager);
     if (ctx->manager)
@@ -1307,6 +1511,9 @@ int protocol_test_run(const char *socket_name)
         } else if (cases[i].verify && !cases[i].verify(&ctx)) {
             test_fail(&ctx, result, "assertion failed");
         }
+        // Later requests depend on the groups and resources established here.
+        if (ctx.results[result].failed)
+            break;
     }
 
     {
