@@ -7,9 +7,6 @@
 #include "core/waylandserver.h"
 #include "dconfig/dconfigmanager.h"
 #include "dconfig/outputconfigext.h"
-#include "session/session.h"
-#include "session/sessionmanager.h"
-#include "session/sessionoutputmanager.h"
 #include "modules/output-group/outputgroupmanagerinterfacev1.h"
 #include "output/logicaloutput.h"
 #include "output/outputmanager.h"
@@ -35,6 +32,8 @@
 #include <woutputrenderwindow.h>
 #include <wquicktextureproxy.h>
 #include <wscopedvalue.h>
+#include <wscoplistener.h>
+#include <wsurface.h>
 #include <wlr_all.h>
 
 #include <QAbstractItemModel>
@@ -437,6 +436,95 @@ private Q_SLOTS:
         QVERIFY(waitForConfigReady(cfg));
         QCOMPARE(cfg->uuid(), storedUuid);
         QVERIFY(outputManager->findOutputByUuid(storedUuid));
+    }
+
+    void mirrorKeepsRenderingDuringSourceDpms()
+    {
+        auto *server = WaylandServer::instance();
+        auto *hardware = server->outputHardware();
+        auto *groups = find_server_interface<OutputGroupManagerInterfaceV1>(server);
+        QVERIFY(groups);
+        const auto first = QString::fromLatin1(kUuid1);
+        const auto second = QString::fromLatin1(kUuid2);
+        auto *source = hardware->outputHeadByUuid(first);
+        auto *viewer = hardware->outputHeadByUuid(second);
+        QVERIFY(source && viewer);
+        if (!viewer->isMirror())
+            QVERIFY(!groups->createGroup(first, { second }).isEmpty());
+        QCOMPARE(viewer->mirrorSource(), source);
+        auto *desktop = source->logicalOutput();
+        const auto geometry = desktop->geometry();
+        const auto restorePower = qScopeGuard([source, viewer] {
+            source->setPower(true);
+            viewer->setPower(true);
+        });
+
+        // Read the actual headless scanout. A viewer committing the same stale
+        // texture on every frame must not satisfy this test.
+        struct Sample {
+            int green = -1;
+            void read(wlr_output_event_commit *event)
+            {
+                auto *buffer = event->state->buffer;
+                void *data = nullptr;
+                uint32_t format = 0;
+                size_t stride = 0;
+                if (!buffer || !wlr_buffer_begin_data_ptr_access(
+                        buffer, WLR_BUFFER_DATA_PTR_ACCESS_READ, &data, &format, &stride))
+                    return;
+                const auto *row = static_cast<const uchar *>(data) + stride * (buffer->height / 4);
+                green = qGreen(reinterpret_cast<const QRgb *>(row)[buffer->width / 4]);
+                wlr_buffer_end_data_ptr_access(buffer);
+            }
+        } sample;
+        WScopedListener listener;
+        listener.init(&viewer->output()->handle()->events.commit, &sample, &Sample::read);
+        class Marker final : public QQuickPaintedItem
+        {
+        public:
+            using QQuickPaintedItem::QQuickPaintedItem;
+            void paint(QPainter *painter) override { painter->fillRect(boundingRect(), color); }
+            QColor color = Qt::green;
+        } marker(server->rootSurfaceContainer());
+        marker.setPosition(geometry.topLeft());
+        marker.setSize(geometry.size() / 2);
+        // Drain any state-only commit left by group creation before sampling.
+        source->screenViewport()->render(true);
+        viewer->screenViewport()->render(true);
+        server->window()->update(viewer->screenViewport());
+        QTRY_COMPARE_WITH_TIMEOUT(sample.green, 255, 3s);
+        QVERIFY(source->setPower(false));
+        groups->notifyOutputAvailabilityChanged();
+        const auto sequence = source->output()->handle()->commit_seq;
+        for (auto color : { Qt::red, Qt::green }) {
+            marker.color = color;
+            marker.update();
+            QTRY_COMPARE_WITH_TIMEOUT(sample.green, marker.color.green(), 3s);
+        }
+        // A newly mapped surface must also receive callbacks from the lit head.
+        const auto session = server->sessionManager()->globalSession();
+        HeadlessClientDriver client(session->socket()->fullServerName().toUtf8());
+        QVERIFY(client.start());
+        auto *window = createMappedWindow(client, 80, 60);
+        QVERIFY(window && window->surface());
+        QTRY_COMPARE_WITH_TIMEOUT(window->surface()->framePacingOutput(), viewer->output(), 3s);
+        QSignalSpy frames(viewer->output(), &WOutput::bufferCommitted);
+        source->output()->scheduleFrame();
+        QTRY_VERIFY_WITH_TIMEOUT(!frames.isEmpty(), 3s);
+        QCOMPARE(source->output()->handle()->commit_seq, sequence);
+        QVERIFY(!source->output()->isEnabled());
+        QCOMPARE(desktop->sourceHead(), source);
+        QCOMPARE(desktop->geometry(), geometry);
+        QVERIFY(viewer->setPower(false));
+        marker.color = Qt::red;
+        marker.update();
+        QVERIFY(viewer->setPower(true));
+        QTRY_COMPARE_WITH_TIMEOUT(sample.green, 0, 3s);
+        QVERIFY(source->setPower(true));
+        QCOMPARE(window->surface()->framePacingOutput(), source->output());
+        marker.color = Qt::green;
+        marker.update();
+        QTRY_COMPARE_WITH_TIMEOUT(sample.green, 255, 3s);
     }
 
     void absoluteInputFollowsPhysicalPanel()
@@ -1201,7 +1289,6 @@ private Q_SLOTS:
         QCOMPARE(arranged.size(), 1);
         QVERIFY(arranged.first().first().toBool());
     }
-
 
     // DPMS is a power operation, not a topology one: switching the panel off must
     // leave the output in the layout, in the output model, as the primary output

@@ -539,7 +539,7 @@ const QList<WOutput *> &WSurface::outputs() const
 WOutput *WSurface::framePacingOutput() const
 {
     W_DC(WSurface);
-    return d->framePacingOutput;
+    return d->framePacingOutput ? d->framePacingOutput->frameOutput() : nullptr;
 }
 
 bool WSurface::isSubsurface() const
@@ -661,7 +661,7 @@ bool WSurface::scheduleFrameIfNeeded()
     W_D(WSurface);
     if (needsFrame() && d->framePacingOutput) {
         d->needsFrame = false;
-        wlr_output_schedule_frame(d->framePacingOutput->handle());
+        d->framePacingOutput->scheduleFrame();
         return true;
     }
     return false;

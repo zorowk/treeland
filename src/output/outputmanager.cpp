@@ -980,11 +980,8 @@ void OutputManager::backendStarted()
 
 void OutputManager::wakePoweredOffOutputs()
 {
-    bool woke = false;
     for (auto *head : outputHeads())
-        woke |= head->setPower(true);
-    if (woke)
-        notifyOutputGroupsChanged();
+        head->setPower(true);
 }
 
 void OutputManager::outputRemoved(WOutput *output)
@@ -2189,9 +2186,23 @@ void OutputManager::setGamma(wlr_gamma_control_manager_v1_set_gamma_event *event
 
 void OutputManager::setPowerMode(wlr_output_power_v1_set_mode_event *event)
 {
-    auto *head = outputHeadFor(WOutput::fromHandle(event->output));
-    if (head && head->setPower(event->mode == ZWLR_OUTPUT_POWER_V1_MODE_ON))
-        notifyOutputGroupsChanged();
+    QPointer<OutputHead> head = outputHeadFor(WOutput::fromHandle(event->output));
+    const bool on = event->mode == ZWLR_OUTPUT_POWER_V1_MODE_ON;
+    if (head && !on && configurationPending()) {
+        // Once this connector sleeps, even a live mirror only renders its
+        // texture. Finish its queued state-only commit before losing frames.
+        // The callback can finish the batch and clear m_pendingOutputConfig.
+        const auto commits = m_pendingOutputConfig.commits;
+        for (const auto &commit : commits) {
+            if (commit.head == head && commit.helper
+                && commit.helper->extraState() == commit.requested) {
+                commit.helper->commit();
+                break;
+            }
+        }
+    }
+    if (head)
+        head->setPower(on);
 }
 
 bool OutputManager::prepareOutputCommits(const QList<WOutputState> &states,

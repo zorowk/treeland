@@ -114,6 +114,7 @@ void LogicalOutput::attachHead(OutputHead *head, bool asSource)
     if (!m_heads.contains(head)) {
         m_heads.append(head);
         connect(head, &OutputHead::presentationChanged, this, &LogicalOutput::updateSourceSharing);
+        connect(head->output(), &WOutput::enabledChanged, this, &LogicalOutput::updateSourceSharing);
     }
     head->setLogicalOutput(this);
 
@@ -210,6 +211,10 @@ OutputHead *LogicalOutput::detachHead(OutputHead *head)
     if (!head || !m_heads.removeOne(head))
         return nullptr;
     disconnect(head, nullptr, this, nullptr);
+    if (auto *native = head->output()) {
+        disconnect(native, &WOutput::enabledChanged, this, &LogicalOutput::updateSourceSharing);
+        native->setFrameFallback(nullptr);
+    }
     if (m_sourceHead == head)
         m_sourceHead = nullptr;
     head->resetPresentation();
@@ -462,12 +467,30 @@ void LogicalOutput::enable()
 void LogicalOutput::updateSourceSharing()
 {
     auto *source = sourceHead();
-    const bool shared = source && source->output() && source->hasPresentation()
-        && std::any_of(m_heads.cbegin(), m_heads.cend(), [source](OutputHead *head) {
-               return head != source && head->output() && head->hasPresentation();
-           });
-    for (auto *head : std::as_const(m_heads))
+    auto *native = source ? source->output() : nullptr;
+    bool shared = false;
+    WOutput *fallback = nullptr;
+    for (auto *head : std::as_const(m_heads)) {
+        auto *viewer = head->output();
+        if (head == source || !viewer || !head->hasPresentation())
+            continue;
+        shared = true;
+        // Use one clock for the whole group, even with several lit mirrors.
+        if (viewer->isEnabled() && (!fallback || viewer->handle()->refresh > fallback->handle()->refresh))
+            fallback = viewer;
+    }
+    shared = shared && native && source->hasPresentation();
+    if (!shared || native->isEnabled())
+        fallback = nullptr;
+    const bool resumed = fallback && native->frameOutput() == native;
+    for (auto *head : std::as_const(m_heads)) {
         head->setSharedSource(shared && head == source);
+        if (auto *output = head->output())
+            output->setFrameFallback(head == source ? fallback : nullptr);
+    }
+    // A window mapped while every head was asleep may have no pacing output.
+    if (resumed)
+        WaylandServer::instance()->rootSurfaceContainer()->refreshOutput(this);
 }
 
 void LogicalOutput::addSurface(SurfaceWrapper *surface)

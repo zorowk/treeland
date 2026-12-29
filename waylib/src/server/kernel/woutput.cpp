@@ -17,6 +17,7 @@
 #include <wlr_all.h>
 
 #include <QCoreApplication>
+#include <QPointer>
 #include <QQuickWindow>
 #include <QCursor>
 
@@ -566,9 +567,27 @@ void WOutput::setForceSoftwareCursor(bool on)
     Q_EMIT forceSoftwareCursorChanged();
 }
 
+void WOutput::setFrameFallback(WOutput *output)
+{
+    W_D(WOutput);
+    if (d->frameFallback == output)
+        return;
+    d->frameFallback = output;
+    if (frameOutput()->isEnabled())
+        scheduleFrame();
+}
+
+WOutput *WOutput::frameOutput()
+{
+    W_D(WOutput);
+    if (!isEnabled() && d->frameFallback && d->frameFallback->isEnabled())
+        return d->frameFallback;
+    return this;
+}
+
 void WOutput::scheduleFrame()
 {
-    wlr_output_schedule_frame(handle());
+    wlr_output_schedule_frame(frameOutput()->handle());
 }
 
 WAYLIB_SERVER_END_NAMESPACE

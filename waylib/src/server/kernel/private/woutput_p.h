@@ -34,6 +34,7 @@ public:
 
     WBackend *backend = nullptr;
     WOutputLayout *layout = nullptr;
+    QPointer<WOutput> frameFallback;
 
     // The backend owns this handle and destroys it after notifying the
     // wrapper. Keep the address stable through that callback.

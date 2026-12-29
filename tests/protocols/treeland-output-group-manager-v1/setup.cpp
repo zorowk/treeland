@@ -5,6 +5,7 @@
 #include "dconfig/outputconfigext.h"
 #include "modules/output-group/outputgroupmanagerinterfacev1.h"
 #include "output/logicaloutput.h"
+#include "output/outputmanager.h"
 #include "server-bridge.h"
 #include "treeland-output-group-manager-v1.h"
 #include "treelandconfig.hpp"
@@ -16,6 +17,7 @@
 
 #include <wbackend.h>
 #include <woutput.h>
+#include <woutputmanagerv1.h>
 #include <woutputrenderwindow.h>
 #include <wlr_all.h>
 
@@ -35,6 +37,9 @@ void appendSpaceSeparated(char *target, size_t size, const QString &value)
 output_group_server_state readState(WaylandServer *server)
 {
     output_group_server_state state {};
+    state.pending = server->outputHardware()->configurationPending();
+    if (auto *primary = server->rootSurfaceContainer()->primaryOutput())
+        snprintf(state.primary, sizeof(state.primary), "%s", primary->uuid().toUtf8().constData());
     QList<OutputHead *> heads;
     for (auto *output : server->rootSurfaceContainer()->outputs()) {
         if (output)
@@ -54,8 +59,11 @@ output_group_server_state readState(WaylandServer *server)
         state.is_enabled[i] = head->output()->isEnabled() ? 1 : 0;
         state.width[i] = head->output()->size().width();
         state.height[i] = head->output()->size().height();
+        state.transform[i] = static_cast<int>(head->output()->orientation());
         state.scale[i] = head->output()->scale();
         state.active[i] = head->active();
+        state.commits[i] = head->output()->handle()->commit_seq;
+        state.fallback[i] = head->output()->frameOutput() != head->output();
         const auto saved = outputConfigPosition(head->config());
         state.saved_x[i] = saved.x();
         state.saved_y[i] = saved.y();
@@ -190,4 +198,36 @@ extern "C" void output_group_render(void *data)
 extern "C" void output_group_read_state(void *data)
 {
     *static_cast<output_group_server_state *>(data) = readState(WaylandServer::instance());
+}
+
+// Stop automatic frames after apply has staged the jobs. A synchronous
+// enable of a sleeping connector still runs inside the request handler.
+extern "C" void output_group_hold_next_apply(void *)
+{
+    auto *server = WaylandServer::instance();
+    auto *manager = find_server_interface<WOutputManagerV1>(server);
+    Q_ASSERT(manager);
+    QObject::connect(manager, &WOutputManagerV1::requestTestOrApply, server, [server] {
+        if (server->outputHardware()->configurationPending())
+            server->window()->setRenderEnabled(false);
+    }, Qt::SingleShotConnection);
+}
+
+extern "C" void output_group_schedule_frames(void *)
+{
+    auto *window = WaylandServer::instance()->window();
+    window->setRenderEnabled(true);
+}
+
+// Drop a queued helper just as in the output-management partial failure test.
+extern "C" void output_group_recreate_source(void *data)
+{
+    auto *server = WaylandServer::instance();
+    const auto uuid = QString::fromUtf8(static_cast<const char *>(data));
+    auto *head = server->outputHardware()->outputHeadByUuid(uuid);
+    if (head) {
+        head->recreateSourcePresentation();
+        head->applyPendingGeometry();
+    }
+    output_group_schedule_frames(nullptr);
 }

@@ -46,7 +46,7 @@ Wayland 线上请求与事件；本文档规定发出请求后，测试必须观
 | [prelaunch splash 桌面集成](treeland-prelaunch-splash-desktop-v2/README.md) | E / V | splash wrapper 创建/销毁；AM 图标在 splash item 与客户端 `wl_buffer` 都销毁后仍由 wrapper 持有；dock preview 标题行图标 item 的 buffer 指针、尺寸与纹理像素；无图标窗口与悬停切换不产生 `WBufferItem` / QML 警告 |
 | [screensaver-v2](treeland-screensaver-v2/README.md) | E / P | 真实 ext-idle 抑制生命周期 |
 | [shortcut-manager-v3](treeland-shortcut-manager-v3/README.md) | E / P | 聚焦窗口捕获、快捷键激活、PC 与 Mac 小键盘规则下的数字键和方向键绑定 |
-| [output-group-manager-v1](treeland-output-group-manager-v1/README.md) | P / E | 两组并存与换源、物理 UUID、position 和 done(serial) 顺序、用户禁用后电源请求、重新启用及解组后保留新模式与缩放 |
+| [output-group-manager-v1](treeland-output-group-manager-v1/README.md) | P / E | 两组并存与换源、物理 UUID、position 和 done(serial) 顺序、用户禁用后电源请求、重新启用及解组后保留新模式与缩放、DPMS 与待提交配置、失败回滚、主屏迁移 |
 | [wallpaper-color-v1](treeland-wallpaper-color-v1/README.md) | I | 订阅、去重与颜色通知 |
 | [wallpaper-manager-unstable-v1](treeland-wallpaper-manager-unstable-v1/README.md) | I / P | 真实输出上的壁纸资源生命周期 |
 | [wallpaper-shell-unstable-v1](treeland-wallpaper-shell-unstable-v1/README.md) | I / P | wallpaper shell 与 notifier 生命周期 |

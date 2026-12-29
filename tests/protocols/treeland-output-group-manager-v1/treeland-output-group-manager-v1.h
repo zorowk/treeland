@@ -37,9 +37,14 @@ struct output_group_output_state {
 struct output_group_server_state {
     int output_count;
     int group_count;
+    int pending;
+    char primary[OUTPUT_GROUP_TEST_MAX_NAME];
+    unsigned int commits[OUTPUT_GROUP_TEST_MAX_OUTPUTS];
+    int fallback[OUTPUT_GROUP_TEST_MAX_OUTPUTS];
     int is_enabled[OUTPUT_GROUP_TEST_MAX_OUTPUTS];
     int width[OUTPUT_GROUP_TEST_MAX_OUTPUTS];
     int height[OUTPUT_GROUP_TEST_MAX_OUTPUTS];
+    int transform[OUTPUT_GROUP_TEST_MAX_OUTPUTS];
     float scale[OUTPUT_GROUP_TEST_MAX_OUTPUTS];
     int active[OUTPUT_GROUP_TEST_MAX_OUTPUTS];
     int is_source[OUTPUT_GROUP_TEST_MAX_OUTPUTS];

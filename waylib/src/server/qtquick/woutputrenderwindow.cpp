@@ -685,6 +685,9 @@ wlr_buffer *OutputHelper::render(WOutputBufferRenderer *renderer, uint32_t forma
                                  WOutputBufferRenderer::RenderFlags flags,
                                  WGlobal::ColorLoadPolicy mode)
 {
+    auto *native = outputViewport()->output();
+    if (native->frameOutput() != native)
+        flags |= WOutputBufferRenderer::DontTestSwapchain;
     renderWindowD()->pushRenderer(renderer);
 
     if (!renderer->damageIsSettled())
@@ -1034,7 +1037,8 @@ WOutputBufferRenderer *OutputHelper::afterRender(bool forceRender)
     }
 
     static bool noHardwareLayers = qEnvironmentVariableIsSet("WAYLIB_NO_HARDWARE_LAYERS");
-    const bool ok = !noHardwareLayers && WOutputHelper::testCommit(bufferRenderer()->currentBuffer(), layers);
+    const bool ok = output()->enabled && !noHardwareLayers
+        && WOutputHelper::testCommit(bufferRenderer()->currentBuffer(), layers);
     // Capture reads the primary buffer. Non-cursor layers must be composited
     // into it; cursor planes stay for software_cursor_locks.
     const bool captureLocked = output() && output()->attach_render_locks > 0;
@@ -1764,14 +1768,17 @@ void WOutputRenderWindowPrivate::render(OutputHelper *helper, bool doCommit)
         // Never commit a buffer while a page flip is still pending: the DRM
         // backend tracks the pending state pointer and a second commit here
         // loses the flip completion, freezing the output.
-        if (helper->framePending())
+        auto *native = helper->outputViewport()->output();
+        auto *clock = native->frameOutput();
+        const bool textureOnly = clock != native;
+        if (clock->handle()->frame_pending)
             break;
 
         auto *outputPrivate = WOutputViewportPrivate::get(helper->outputViewport());
         // Render if output will be enabled OR has extraState to commit
         // Note: Even when disabling, we need to render once to commit the disabled state
         // (extraState will contain the ENABLED=false change)
-        const bool shouldRender = helper->willBeEnabled() || helper->extraState();
+        const bool shouldRender = textureOnly || helper->willBeEnabled() || helper->extraState();
         if (Q_UNLIKELY(!outputPrivate->renderable()) || !shouldRender)
             break;
 
@@ -1787,10 +1794,10 @@ void WOutputRenderWindowPrivate::render(OutputHelper *helper, bool doCommit)
             inspectSceneAndScheduleFrames(helper);
 
         const bool dirty = helper->isDirty();
-        if (!helper->needsFrame() && Q_UNLIKELY(!dirty))
+        if (!clock->handle()->needs_frame && Q_UNLIKELY(!dirty))
             break;
 
-        doRender(helper, doCommit && (dirty || helper->needsFrame()));
+        doRender(helper, doCommit && !textureOnly);
     } while(false);
 
     if (pendingSceneInspectRequestAfterRender)
@@ -2010,7 +2017,7 @@ void WOutputRenderWindow::attach(WOutputViewport *output)
         // helper currently attached to this output.
         woutput->listeners(owner)->add(&wlrOut->events.frame, this, [d, wlrOut] {
             for (auto *helper : std::as_const(d->outputs)) {
-                if (helper->output() != wlrOut)
+                if (helper->outputViewport()->output()->frameOutput()->handle() != wlrOut)
                     continue;
                 // Maybe trigger by animator
                 if (helper->sceneNeedsInspectWhenFrame) {

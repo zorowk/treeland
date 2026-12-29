@@ -98,6 +98,9 @@ public:
     bool forceSoftwareCursor() const;
     void setForceSoftwareCursor(bool on);
 
+    // A sleeping output can still supply a texture to a live viewport.
+    void setFrameFallback(WOutput *output);
+    WOutput *frameOutput();
     void scheduleFrame();
 
 Q_SIGNALS:

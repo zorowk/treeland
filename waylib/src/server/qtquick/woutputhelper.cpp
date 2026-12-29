@@ -345,7 +345,7 @@ void WOutputHelper::scheduleFrame()
     W_D(WOutputHelper);
     if (!d->output)
         return;
-    wlr_output_schedule_frame(d->qwoutput());
+    d->output->scheduleFrame();
 }
 
 bool WOutputHelper::willBeEnabled() const

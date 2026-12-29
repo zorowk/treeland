@@ -14,9 +14,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 extern void output_group_read_state(void *data);
 extern void output_group_set_output_enabled(void *data);
+extern void output_group_hold_next_apply(void *data);
+extern void output_group_schedule_frames(void *data);
+extern void output_group_recreate_source(void *data);
 extern void output_group_render(void *data);
 
 #define MAX_HEADS OUTPUT_GROUP_TEST_MAX_OUTPUTS
@@ -89,6 +93,7 @@ struct test_ctx {
     uint32_t before_serial;
     struct treeland_output_uuid_head_manager_v1 *uuidHeads;
     struct zwlr_output_power_v1 *mirrorPower;
+    int power_index;
     int power_failed;
     int power_count;
     int power_before;
@@ -97,6 +102,7 @@ struct test_ctx {
     struct zwlr_output_configuration_v1 *configuration;
     int configurationSucceeded;
     int configurationFailed;
+    int configurationCancelled;
 
     struct test_result *results;
     int result_count;
@@ -460,6 +466,7 @@ static void configuration_failed_event(void *data, struct zwlr_output_configurat
 static void configuration_cancelled_event(void *data, struct zwlr_output_configuration_v1 *configuration)
 {
     (void)configuration;
+    ((struct test_ctx *)data)->configurationCancelled++;
     ((struct test_ctx *)data)->configurationFailed++;
 }
 
@@ -592,6 +599,7 @@ static int bind_physical_outputs(struct test_ctx *ctx)
     if (!ids || !power)
         return 0;
 
+    ctx->power_index = 1;
     int n = 0;
     for (uint32_t i = 0; i < ctx->connection.global_count && n < MAX_HEADS; ++i) {
         const struct client_global *global = &ctx->connection.globals[i];
@@ -605,7 +613,13 @@ static int bind_physical_outputs(struct test_ctx *ctx)
         if (!id)
             return 0;
         treeland_output_uuid_v1_add_listener(id, &uuid_listener, ctx->uuid[n]);
-        if (n == 1) {
+        // Select a non-primary source for the DPMS migration case.
+        if (n == 1 && getenv("TREELAND_TEST_DPMS")) {
+            if (wl_display_roundtrip(ctx->connection.display) < 0)
+                return 0;
+            ctx->power_index = strcmp(ctx->server.primary, ctx->uuid[n]) == 0 ? 2 : 1;
+        }
+        if (n == ctx->power_index) {
             ctx->mirrorPower = zwlr_output_power_manager_v1_get_output_power(power, output);
             if (!ctx->mirrorPower)
                 return 0;
@@ -1488,6 +1502,183 @@ void test_cleanup(struct test_ctx *ctx)
     client_disconnect(&ctx->connection);
 }
 
+#define CHECK_DPMS(condition) do { \
+    if (!(condition)) { \
+        fprintf(stderr, "DPMS check failed at line %d: %s\n", __LINE__, #condition); \
+        return 0; \
+    } \
+} while (0)
+
+static int sync_dpms(struct test_ctx *ctx)
+{
+    return wl_display_roundtrip(ctx->connection.display) >= 0 && read_server_state(ctx);
+}
+
+// Observe an actual mirror commit when a viewer is specified, otherwise wait for the reply.
+static int wait_dpms_progress(struct test_ctx *ctx, int viewer)
+{
+    const unsigned int start = viewer >= 0 ? ctx->server.commits[viewer] : 0;
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    const time_t deadline = now.tv_sec + 3;
+    do {
+        CHECK_DPMS(sync_dpms(ctx));
+        if (viewer >= 0 ? ctx->server.commits[viewer] != start
+                        : ctx->configurationSucceeded || ctx->configurationFailed)
+            return 1;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+    } while (now.tv_sec < deadline);
+    return 0;
+}
+
+static int power_off(struct test_ctx *ctx)
+{
+    zwlr_output_power_v1_set_mode(ctx->mirrorPower, ZWLR_OUTPUT_POWER_V1_MODE_OFF);
+    CHECK_DPMS(sync_dpms(ctx));
+    int source = find_output(&ctx->server, ctx->uuid[ctx->power_index]);
+    CHECK_DPMS(source >= 0 && ctx->server.active[source] && !ctx->server.is_enabled[source]);
+    CHECK_DPMS(!ctx->power_failed && ctx->power_mode == ZWLR_OUTPUT_POWER_V1_MODE_OFF);
+    return 1;
+}
+
+static int begin_dpms_config(struct test_ctx *ctx)
+{
+    CHECK_DPMS(sync_dpms(ctx));
+    ctx->configuration = zwlr_output_manager_v1_create_configuration(ctx->wlrManager, ctx->wlrSerial);
+    CHECK_DPMS(ctx->configuration);
+    zwlr_output_configuration_v1_add_listener(ctx->configuration, &configuration_listener, ctx);
+    return 1;
+}
+
+static struct zwlr_output_configuration_head_v1 *enable_head(struct test_ctx *ctx, int index)
+{
+    struct head_slot *slot = head_for_uuid(ctx, ctx->uuid[index]);
+    return slot ? zwlr_output_configuration_v1_enable_head(ctx->configuration, slot->head) : NULL;
+}
+
+static int apply_until_pending(struct test_ctx *ctx)
+{
+    CHECK_DPMS(invoke_on_server_thread(output_group_hold_next_apply, NULL));
+    zwlr_output_configuration_v1_apply(ctx->configuration);
+    CHECK_DPMS(sync_dpms(ctx) && ctx->server.pending);
+    CHECK_DPMS(!ctx->configurationSucceeded && !ctx->configurationFailed);
+    return 1;
+}
+
+static int dpms_rollback(struct test_ctx *ctx, int off_during_apply)
+{
+    if (!off_during_apply)
+        CHECK_DPMS(power_off(ctx));
+    CHECK_DPMS(begin_dpms_config(ctx));
+    const int source = find_output(&ctx->server, ctx->uuid[ctx->power_index]);
+    CHECK_DPMS(source >= 0);
+    const struct output_group_server_state before = ctx->server;
+    const int scale = before.scale[source] == 2 ? 1 : 2;
+    const int width = before.width[source] == 1280 ? 1600 : 1280;
+    const int transform = before.transform[source] == WL_OUTPUT_TRANSFORM_NORMAL
+        ? WL_OUTPUT_TRANSFORM_180 : WL_OUTPUT_TRANSFORM_NORMAL;
+    struct zwlr_output_configuration_head_v1 *head = enable_head(ctx, ctx->power_index);
+    CHECK_DPMS(head && enable_head(ctx, 3));
+    zwlr_output_configuration_head_v1_set_scale(head, wl_fixed_from_int(scale));
+    zwlr_output_configuration_head_v1_set_custom_mode(head, width, 720, 0);
+    zwlr_output_configuration_head_v1_set_transform(head, transform);
+    CHECK_DPMS(apply_until_pending(ctx));
+    if (off_during_apply)
+        CHECK_DPMS(power_off(ctx) && ctx->server.pending);
+    CHECK_DPMS(ctx->server.is_enabled[source] == !off_during_apply
+               && ctx->server.scale[source] == scale
+               && ctx->server.width[source] == width && ctx->server.height[source] == 720
+               && ctx->server.transform[source] == transform);
+    CHECK_DPMS(invoke_on_server_thread(output_group_recreate_source, ctx->uuid[3]));
+    CHECK_DPMS(wait_dpms_progress(ctx, -1));
+    CHECK_DPMS(ctx->configurationFailed == 1 && !ctx->configurationCancelled
+               && !ctx->configurationSucceeded && !ctx->server.pending);
+    const int after = find_output(&ctx->server, ctx->uuid[ctx->power_index]);
+    CHECK_DPMS(after >= 0 && ctx->server.active[after] && !ctx->server.is_enabled[after]);
+    CHECK_DPMS(ctx->server.scale[after] == before.scale[source]
+               && ctx->server.width[after] == before.width[source]
+               && ctx->server.height[after] == before.height[source]
+               && ctx->server.transform[after] == before.transform[source]);
+    return 1;
+}
+
+static int dpms_pending(struct test_ctx *ctx, int mirror)
+{
+    CHECK_DPMS(begin_dpms_config(ctx));
+    struct zwlr_output_configuration_head_v1 *head = enable_head(ctx, ctx->power_index);
+    CHECK_DPMS(head);
+    zwlr_output_configuration_head_v1_set_scale(head, wl_fixed_from_int(2));
+    CHECK_DPMS(apply_until_pending(ctx) && power_off(ctx));
+    const int source = find_output(&ctx->server, ctx->uuid[ctx->power_index]);
+    const int viewer = find_output(&ctx->server, ctx->uuid[mirror]);
+    CHECK_DPMS(source >= 0 && viewer >= 0 && ctx->server.fallback[source]);
+    CHECK_DPMS(invoke_on_server_thread(output_group_schedule_frames, NULL));
+    CHECK_DPMS(wait_dpms_progress(ctx, viewer) && sync_dpms(ctx));
+    CHECK_DPMS(!ctx->server.pending && ctx->configurationSucceeded == 1
+               && !ctx->configurationFailed && ctx->server.scale[source] == 2
+               && !ctx->server.is_enabled[source] && ctx->server.is_enabled[viewer]);
+    return 1;
+}
+
+static int dpms_primary(struct test_ctx *ctx, int mirror)
+{
+    CHECK_DPMS(power_off(ctx) && begin_dpms_config(ctx));
+    const int old = find_output(&ctx->server, ctx->server.primary);
+    CHECK_DPMS(old >= 0 && ctx->server.active[old]);
+    char original[OUTPUT_GROUP_TEST_MAX_NAME];
+    snprintf(original, sizeof(original), "%s", ctx->server.primary);
+    CHECK_DPMS(strcmp(original, ctx->uuid[ctx->power_index]) != 0);
+    for (int i = 0; i < MAX_HEADS; ++i) {
+        if (i == ctx->power_index || i == mirror)
+            continue;
+        struct head_slot *slot = head_for_uuid(ctx, ctx->uuid[i]);
+        CHECK_DPMS(slot);
+        zwlr_output_configuration_v1_disable_head(ctx->configuration, slot->head);
+    }
+    zwlr_output_configuration_v1_apply(ctx->configuration);
+    CHECK_DPMS(wait_dpms_progress(ctx, -1));
+    CHECK_DPMS(ctx->configurationSucceeded == 1 && !ctx->configurationFailed);
+    CHECK_DPMS(sync_dpms(ctx));
+    int source = find_output(&ctx->server, ctx->uuid[ctx->power_index]);
+    int viewer = find_output(&ctx->server, ctx->uuid[mirror]);
+    CHECK_DPMS(source >= 0 && viewer >= 0 && ctx->server.fallback[source]
+               && ctx->server.is_enabled[viewer] && ctx->server.proxy_index[viewer] == source);
+    const int previous = find_output(&ctx->server, original);
+    CHECK_DPMS(previous >= 0 && !ctx->server.active[previous]);
+    fprintf(stderr, "DPMS disabled primary=%s expected=%s actual=%s\n",
+            original, ctx->uuid[ctx->power_index], ctx->server.primary);
+    CHECK_DPMS(strcmp(ctx->server.primary, ctx->uuid[ctx->power_index]) == 0);
+    return 1;
+}
+
+static int run_dpms_case(struct test_ctx *ctx, const char *scenario)
+{
+    CHECK_DPMS(sync_dpms(ctx) && bind_physical_outputs(ctx));
+    if (strcmp(scenario, "rollback") == 0)
+        return dpms_rollback(ctx, 0);
+    if (strcmp(scenario, "rollback_after_off") == 0)
+        return dpms_rollback(ctx, 1);
+
+    int mirror = 0;
+    while (mirror < MAX_HEADS && (mirror == ctx->power_index
+           || strcmp(ctx->server.primary, ctx->uuid[mirror]) == 0))
+        ++mirror;
+    CHECK_DPMS(mirror < MAX_HEADS);
+    ctx->first.obj = treeland_output_group_manager_v1_create_group(ctx->manager, ctx->uuid[ctx->power_index]);
+    CHECK_DPMS(ctx->first.obj);
+    attach_listener(&ctx->first);
+    treeland_output_group_v1_add_output(ctx->first.obj, ctx->uuid[mirror]);
+    treeland_output_group_v1_commit(ctx->first.obj);
+    CHECK_DPMS(sync_dpms(ctx) && !ctx->first.failure_count);
+    int source = find_output(&ctx->server, ctx->uuid[ctx->power_index]);
+    int viewer = find_output(&ctx->server, ctx->uuid[mirror]);
+    CHECK_DPMS(source >= 0 && viewer >= 0 && ctx->server.proxy_index[viewer] == source);
+    if (strcmp(scenario, "pending") == 0)
+        return dpms_pending(ctx, mirror);
+    CHECK_DPMS(strcmp(scenario, "primary") == 0);
+    return dpms_primary(ctx, mirror);
+}
+
 int protocol_test_run(const char *socket_name)
 {
     struct test_ctx ctx = { 0 };
@@ -1500,6 +1691,14 @@ int protocol_test_run(const char *socket_name)
         test_cleanup(&ctx);
         free(ctx.results);
         return 1;
+    }
+
+    const char *scenario = getenv("TREELAND_TEST_DPMS");
+    if (scenario) {
+        const int success = run_dpms_case(&ctx, scenario);
+        test_cleanup(&ctx);
+        free(ctx.results);
+        return success ? 0 : 1;
     }
 
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
