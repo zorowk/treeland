@@ -177,7 +177,7 @@ public:
 
     }
 
-    void setTextureProvider(QSGTextureProvider *tp) {
+    void setTextureProvider(QSGTextureProvider *tp, QSGTexture *texture) {
         if (m_tp == tp)
             return;
 
@@ -187,7 +187,8 @@ public:
         }
 
         m_tp = tp;
-        onTextureChanged();
+        if (m_image)
+            m_image->setTexture(texture);
         connect(tp, &QSGTextureProvider::textureChanged,
                 this, &SGTextureProviderNode::onTextureChanged, Qt::DirectConnection);
     }
@@ -196,15 +197,12 @@ public:
         return m_tp;
     }
 
-    void setImageNode(QSGImageNode *image) {
+    void setImageNode(QSGImageNode *image, QSGTexture *texture) {
         m_image = image;
         image->setOwnsTexture(false);
         appendChildNode(image);
         image->setFlag(QSGNode::OwnedByParent);
-        if (m_tp) {
-            m_image->setTexture(m_tp->texture());
-            Q_ASSERT(m_image->texture());
-        }
+        image->setTexture(texture);
     }
 
     inline QSGImageNode *image() const {
@@ -219,7 +217,7 @@ private:
         auto texture = m_tp ? m_tp->texture() : nullptr;
 
         if (texture) {
-            m_image->setTexture(m_tp->texture());
+            m_image->setTexture(texture);
             // Content changed but Qt leaves the node clean; report damage so
             // outputs showing this item (mirror) repaint.
             // TODO: Propagate the source viewport's damage region into the
@@ -248,7 +246,8 @@ QSGNode *WQuickTextureProxy::updatePaintNode(QSGNode *old, QQuickItem::UpdatePai
     }
 
     const auto tp = d->sourceItem->textureProvider();
-    if (Q_LIKELY(!tp || !tp->texture())) {
+    auto *texture = tp ? tp->texture() : nullptr;
+    if (Q_UNLIKELY(!texture)) {
         if (tp) {
             d->connectionMutex.lock();
             // QObject's automatic signal disconnection occurs in QObject::~QObject,
@@ -273,20 +272,20 @@ QSGNode *WQuickTextureProxy::updatePaintNode(QSGNode *old, QQuickItem::UpdatePai
     }
 
     auto node = static_cast<SGTextureProviderNode*>(old);
-    if (Q_UNLIKELY(!node)) {
+    if (Q_UNLIKELY(!node))
         node = new SGTextureProviderNode();
-        node->setImageNode(window()->createImageNode());
-    } else if (Q_UNLIKELY(!node->image())) {
-        node->setImageNode(window()->createImageNode());
-    }
 
-    node->setTextureProvider(tp);
+    // The previous provider may have lost its texture and removed the image.
+    // Rebind before rebuilding it, using only the validated source texture.
+    node->setTextureProvider(tp, texture);
+    if (Q_UNLIKELY(!node->image()))
+        node->setImageNode(window()->createImageNode(), texture);
     QSGImageNode *imageNode = node->image();
     Q_ASSERT(imageNode);
 
     QRectF sourceRect = d->sourceRect;
     if (!sourceRect.isValid())
-        sourceRect = QRectF(QPointF(0, 0), tp->texture()->textureSize());
+        sourceRect = QRectF(QPointF(0, 0), texture->textureSize());
 
     imageNode->setSourceRect(sourceRect);
     imageNode->setRect(QRectF(QPointF(0, 0), size()));

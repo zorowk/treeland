@@ -5,6 +5,7 @@
 #include <woutput.h>
 #include <woutputrenderwindow.h>
 #include <woutputviewport.h>
+#include <wquicktextureproxy.h>
 #include <wrenderhelper.h>
 #include <wserver.h>
 #include <wlr_all.h>
@@ -14,6 +15,9 @@ extern "C" {
 }
 
 #include <QGuiApplication>
+#include <QQuickRenderControl>
+#include <QSGImageNode>
+#include <QSGTextureProvider>
 #include <QScopeGuard>
 #include <QSignalSpy>
 #include <QTest>
@@ -25,6 +29,65 @@ class OutputFrameTest : public QObject
     Q_OBJECT
 
 private Q_SLOTS:
+    void rebindProxyAfterTextureLoss()
+    {
+        class Provider : public QSGTextureProvider
+        {
+        public:
+            QSGTexture *texture() const override
+            {
+                ++reads;
+                return current;
+            }
+            QSGTexture *current = nullptr;
+            mutable int reads = 0;
+        };
+        class Source : public QQuickItem
+        {
+        public:
+            bool isTextureProvider() const override { return true; }
+            QSGTextureProvider *textureProvider() const override { return &provider; }
+            mutable Provider provider;
+        };
+        class Proxy : public WQuickTextureProxy
+        {
+        public:
+            using WQuickTextureProxy::WQuickTextureProxy;
+            using WQuickTextureProxy::updatePaintNode;
+        };
+
+        QQuickRenderControl control;
+        QQuickWindow window(&control);
+        QImage image(16, 16, QImage::Format_ARGB32_Premultiplied);
+        image.fill(Qt::red);
+        QScopedPointer<QSGTexture> texture(window.createTextureFromImage(image));
+        QVERIFY(texture);
+        Source first, second;
+        first.provider.current = second.provider.current = texture.data();
+        Proxy proxy(window.contentItem());
+        proxy.setSourceItem(&first);
+        auto *node = proxy.updatePaintNode(nullptr, nullptr);
+        QVERIFY(node && node->firstChild());
+
+        // The composited source loses its texture before the next scene sync.
+        first.provider.current = nullptr;
+        Q_EMIT first.provider.textureChanged();
+        QVERIFY(!node->firstChild());
+        const int oldReads = first.provider.reads;
+        proxy.setSourceItem(&second);
+        node = proxy.updatePaintNode(node, nullptr);
+        QScopedPointer<QSGNode> cleanup(node);
+        QCOMPARE(first.provider.reads, oldReads);
+        QVERIFY(node && node->firstChild());
+        auto *child = static_cast<QSGImageNode *>(node->firstChild());
+        QCOMPARE(child->texture(), texture.data());
+        Q_EMIT first.provider.textureChanged();
+        QCOMPARE(node->firstChild(), child);
+        second.provider.current = nullptr;
+        Q_EMIT second.provider.textureChanged();
+        QVERIFY(!node->firstChild());
+    }
+
     void nativeFramesOnlyCommitTheirOutput()
     {
         WServer server;
